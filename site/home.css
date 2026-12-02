@@ -320,6 +320,12 @@ button:focus-visible,
     font-size: 11px;
     color: var(--muted);
 }
+.download-summary {
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.55;
+    margin: -12px 0 26px;
+}
 .download-grid {
     display: grid;
     grid-template-columns: 1fr 1.4fr 0.8fr;
