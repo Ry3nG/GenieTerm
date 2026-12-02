@@ -33,7 +33,7 @@ The prototype covers interactive local shells. The shipping app also provides du
 
 ## Reproduce the comparison
 
-Use the same Mac, a logged-in desktop and the release builds of both apps. The optional window-frame probe requires macOS 14 or later and existing screen recording and event-posting access for the runner. Install the repository's Node dependencies for the Electron driver.
+Use the same Mac, a logged-in desktop and release builds of both apps. The driver uses Accessibility access to place both windows on the main display and verifies the window bounds. The frame test additionally needs macOS 14 or later, screen recording and event-posting access for the runner. Install the repository's Node dependencies for the Electron driver.
 
 ```sh
 task native:build
@@ -47,9 +47,19 @@ node native/tests/benchmark.mjs \
 
 Each run launches a fresh app and an isolated zsh configuration. Only the active tab runs the foreground workload. Every other tab has its own idle shell. The driver closes its Electron debugging connection before sampling.
 
-- **Idle memory** sums macOS physical footprint across the app and its descendants, including helpers and shells, after a five-second settling period.
+- **Idle memory** sums macOS physical footprint across the app and its descendants, including helpers and shells, 15 seconds after placing the window. This allows the shipping app's ten-second timer to release hidden WebGL contexts.
 - **Output latency** measures writing 200,000 numbered CRLF lines through the PTY until a cursor-position query receives a reply. Each run contains five batches. This measures the terminal's processing of preceding bytes.
 - **Output CPU** sums user and system CPU time for processes present in the app tree both before and after the five batches. This excludes the transient Python producer, external probe and WindowServer. The final snapshot follows a 300 ms settling period.
 - **Key to visible frame** starts when a synthetic key is posted to the target app and ends at the WindowServer timestamp of the frame that first shows the foreground application's response. The probe checks 25 color changes per run. This includes terminal input, shell PTY I/O and application painting. Physical keyboard and monitor latencies are outside this measurement.
 
 The stable local path persists a circular terminal file, publishes block-file events, and feeds xterm.js. The native path retains scrollback in memory. Both use 2,000 grid rows by default. The comparison therefore measures the cost of the two implemented paths as a whole. It cannot isolate the contribution of Rust, the GUI runtime or output persistence.
+
+## Where Rust fits in the shipping app
+
+| Module | What the code and the benchmark support |
+| --- | --- |
+| Terminal grid, ANSI parsing and command anchors | The native app exercises these on real PTY traffic. These components can be used together behind the Rust API. |
+| Output storage, replay and SSH sessions | The next comparison should attach the native UI to the existing persisted stream and exercise disconnect, reconnect and replay. The shipping implementation owns file offsets, retention and job identity in `pkg/filestore` and `pkg/jobcontroller`. Matching those semantics would show how much of the measured gain survives feature parity. |
+| Local and remote Files | The Go copy path already streams data and recursively enumerates directories. Measure metadata round trips on a directory of small remote files separately from single-file throughput before choosing a language for this path. See `pkg/remote/fileshare`. |
+| Workspace, editor, previews and embedded browser | These features currently own React, Monaco or webview state. The terminal benchmark measures none of their workloads. Mount one of each in a representative workspace and measure the incremental memory cost before designing a native replacement. |
+| Command AI, completion, host status and forwarding | Time local computation separately from provider responses, remote RPCs and network I/O. The existing Go services can serve a second frontend. This prototype supplies no performance estimate for rewriting them. |

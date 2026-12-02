@@ -23,6 +23,12 @@ if (!apps.length || !args.out || !Number.isSafeInteger(repetitions) || repetitio
 }
 const destination = resolve(args.out);
 const workload = join(directory, "workload.py");
+const toolDirectory = !args.pixels && mkdtempSync(join(tmpdir(), "gt-native-probe-"));
+const windowProbe = args.pixels ? resolve(args.pixels) : join(toolDirectory, "pixels");
+if (toolDirectory) {
+  process.once("exit", () => rmSync(toolDirectory, { recursive: true, force: true }));
+  await exec("xcrun", ["swiftc", "-O", "-parse-as-library", join(directory, "pixels.swift"), "-o", windowProbe]);
+}
 const shQuote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
 const rc = `PS1='%# '
 RPROMPT=''
@@ -154,14 +160,17 @@ async function measure(kind, tabs, run) {
       const pids = readyShells(home); return pids.length === tabs && pids;
     });
     report.launchToShellsMs = performance.now() - start;
-    await sleep(5000);
+    const placement = await exec(windowProbe, [String(s.app.pid), "--position"], { timeout: 10000 });
+    const display = JSON.parse(placement.stdout);
+    // The shipping app releases hidden WebGL contexts ten seconds after a tab becomes inactive.
+    await sleep(15000);
     const idle = await snapshot(s);
     const shells = idle.filter((p) => ids.includes(p.pid)).sort((a, b) => Number(BigInt(b.birth) - BigInt(a.birth)));
     if (shells.length !== tabs) throw Error("Interactive shell(s) missing from the app process tree");
     const activePid = shells[0].pid;
     report.idleProcesses = idle;
     report.idleFootprintBytes = totalFootprint(idle);
-    report.geometry = { electronWindow: s.geometry, shellCells: shells.map((p) => readFileSync(join(home, "ready-" + p.pid), "utf8").trim()) };
+    report.geometry = { display, electronWindowBeforePositioning: s.geometry, shellCells: shells.map((p) => readFileSync(join(home, "ready-" + p.pid), "utf8").trim()) };
     const outputFile = join(home, "output.json");
     const runInShell = (mode, result) => submit(home, activePid, [python, workload, mode, result].map(shQuote).join(" "));
     const before = await snapshot(s);
@@ -177,7 +186,7 @@ async function measure(kind, tabs, run) {
       try {
         runInShell("pixels", pixelReady);
         report.geometry.pixelGrid = await poll("pixel workload", () => jsonFile(pixelReady));
-        const { stdout } = await exec(resolve(args.pixels), [String(s.app.pid)], { timeout: 90000 });
+        const { stdout } = await exec(windowProbe, [String(s.app.pid), String(display.windowID)], { timeout: 90000 });
         report.pixels = JSON.parse(stdout);
       } catch (e) { report.pixels = { error: e.stderr?.trim() || e.message }; }
       finally {

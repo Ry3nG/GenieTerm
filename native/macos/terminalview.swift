@@ -424,6 +424,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     }
 
     func unmarkText() {
+        guard hasMarkedText() else { return }
         marked = NSAttributedString()
         markedSelection = NSRange(location: 0, length: 0)
         needsDisplay = true

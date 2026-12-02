@@ -31,3 +31,7 @@ jobs:
             - run: rustup toolchain install stable --profile minimal
             - name: Build and test the native window with the repository helper
               run: task native:test
+            - name: Check benchmark driver and build window capture probe
+              run: |
+                  node --check native/tests/benchmark.mjs
+                  xcrun swiftc -O -parse-as-library native/tests/pixels.swift -o native/target/pixels
