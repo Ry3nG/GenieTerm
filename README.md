@@ -27,7 +27,7 @@ Both Mac apps lack Apple notarization. The Windows installer is unsigned. Your s
 <details>
 <summary>Low-memory Mac edition · Apple silicon</summary>
 
-[GenieTerm Native](https://ry3ng.github.io/GenieTerm/#native) is an optional Mac app that uses less memory for terminal sessions. It checks for updates and verifies the ZIP. Quit the app and replace it manually to install an update.
+[GenieTerm Native](https://ry3ng.github.io/GenieTerm/#native) is an optional Mac app that uses less memory for terminal sessions. It checks for updates and verifies the ZIP. Quit the app and replace it manually. macOS can block an updated app, so keep the previous copy until the new one opens.
 
 To copy a Desktop workspace, quit Desktop and choose **Import a Copy** on the first native launch. The apps keep separate profiles and do not sync. Shells start fresh and saved credentials must be re-entered. If you already use Native or Preview, quit it and install the new native app to keep the same profile. [Features, measurements and limits](./docs/architecture/native-terminal.md).
 
@@ -36,7 +36,7 @@ To copy a Desktop workspace, quit Desktop and choose **Import a Copy** on the fi
 <details>
 <summary>Installation help and other packages</summary>
 
-- **Mac** — If macOS blocks an app you downloaded from the official release and trust, review the warning in **System Settings → Privacy & Security**.
+- **Mac** — If macOS blocks an app you downloaded from the official release and trust, see [Apple’s guidance on Mac security warnings](https://support.apple.com/en-us/102445).
 - **Linux** — For the AppImage, run `chmod +x` with the downloaded filename. On Debian or Ubuntu, you can install the `.deb` with `sudo apt install ./package.deb`, replacing `package.deb` with the downloaded filename. Choose x64 for `x86_64` or arm64 for `aarch64` in the output of `uname -m`.
 - **Windows** — A ZIP is available for users who need an unpacked copy. [Windows installation and terminal notes](./docs/windows.md).
 

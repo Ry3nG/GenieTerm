@@ -13,18 +13,22 @@ function releaseFixture(version) {
     draft: false,
     prerelease: false,
     assets: [
-      ["native-darwin-arm64", "zip"],
       ["darwin-arm64", "dmg"],
       ["darwin-x64", "dmg"],
+      ["win32-x64", "exe"],
+      ["win32-x64", "zip"],
       ["linux-x64", "AppImage"],
       ["linux-x64", "deb"],
       ["linux-arm64", "AppImage"],
       ["linux-arm64", "deb"],
-      ["win32-x64", "exe"],
-      ["win32-x64", "zip"],
+      ["native-darwin-arm64", "zip"],
     ].map(([platform, extension]) => {
       const name = `GenieTerm-${platform}-${version}.${extension}`;
-      return { name, browser_download_url: `https://github.com/Ry3nG/GenieTerm/releases/download/v${version}/${name}` };
+      return {
+        name,
+        state: "uploaded",
+        browser_download_url: `https://github.com/Ry3nG/GenieTerm/releases/download/v${version}/${name}`,
+      };
     }),
   };
 }
@@ -41,6 +45,87 @@ async function verifyDownloadLinks(page, version) {
   );
   assert.equal(await page.locator("[data-version]").textContent(), "v" + version);
   assert.equal(await page.locator(".release-link").getAttribute("href"), releaseFixture(version).html_url);
+}
+async function checkPrimary(page, key) {
+  const link = page.locator(".primary-download");
+  assert.equal(await link.isVisible(), Boolean(key));
+  if (!key) {
+    assert.equal(await link.getAttribute("href"), null);
+    return;
+  }
+  const target = await page.locator(`[data-asset="${key}"]`).getAttribute("href");
+  assert.equal(await link.getAttribute("href"), target);
+  assert.ok(await page.locator("#download-note").isVisible());
+  const deb = page.locator(".deb-download");
+  if (key.startsWith("linux-")) {
+    assert.ok(await deb.isVisible());
+    assert.equal(await deb.getAttribute("href"), await page.locator(`[data-asset="${key}-deb"]`).getAttribute("href"));
+  } else assert.ok(await deb.isHidden());
+}
+async function testChooser(page) {
+  await page.locator('input[value="mac"]').focus();
+  await page.keyboard.press("Space");
+  await page.locator('[name="mac"][value="arm64"]').focus();
+  await page.keyboard.press("Space");
+  await checkPrimary(page, "mac-arm64");
+  await page.keyboard.press("ArrowRight");
+  await checkPrimary(page, "mac-x64");
+  await page.keyboard.press("Tab");
+  assert.ok(await page.locator(".primary-download").evaluate((e) => e.matches(":focus")));
+  await page.getByText("Windows", { exact: true }).click();
+  await checkPrimary(page, "windows");
+  await page.locator(".chooser").getByText("Linux", { exact: true }).click();
+  for (const chip of ["x64", "arm64"]) {
+    await page.locator(`input[name="linux"][value="${chip}"] + span`).click();
+    await checkPrimary(page, "linux-" + chip);
+  }
+  await page.getByText("Mac", { exact: true }).click();
+  await page.locator('[name="mac"][value="arm64"] + span').click();
+  for (const id of ["#installers", "#native"]) {
+    const summary = page.locator(id + " summary");
+    await summary.focus();
+    await page.keyboard.press("Enter");
+    assert.ok(
+      await page
+        .locator(id + " [data-asset]")
+        .first()
+        .isVisible()
+    );
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.keyboard.press("Space");
+    assert.ok(
+      await page
+        .locator(id + " [data-asset]")
+        .first()
+        .isHidden()
+    );
+  }
+}
+async function testDetection() {
+  for (const [agent, hints, os, expected] of [
+    ["Macintosh; Intel Mac OS X 10_15_7", null, "mac", null],
+    ["MacIntel", "x86", "mac", null],
+    ["MacIntel", "arm", "mac", "mac-arm64"],
+    ["Windows NT 10.0; Win64; x64", null, "windows", "windows"],
+    ["Linux x86_64", "arm", "linux", "linux-arm64"],
+    ["Linux x86_64", null, "linux", "linux-x64"],
+    ["Linux", null, "linux", null],
+    ["Linux; Android 14 Mobile", null, null, null],
+    ["iPhone like Mac OS X", null, null, null],
+  ]) {
+    const context = await Browser.newContext({ userAgent: agent });
+    await context.addInitScript((arch) => {
+      const data = arch ? { getHighEntropyValues: async () => ({ architecture: arch, bitness: "64" }) } : undefined;
+      Object.defineProperty(navigator, "userAgentData", { value: data });
+    }, hints);
+    await mockRelease(context, "99.0.0");
+    const page = await context.newPage();
+    await page.goto(Url, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => document.querySelector("[data-version]").textContent === "v99.0.0");
+    assert.equal(await page.evaluate(() => document.querySelector("input[name=os]:checked")?.value ?? null), os);
+    await checkPrimary(page, expected);
+    await context.close();
+  }
 }
 const Executable = [
   process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
@@ -86,8 +171,11 @@ try {
         const boxes = await page
           .locator(".terminal-pair img")
           .evaluateAll((es) => es.map((e) => ({ x: e.getBoundingClientRect().x, y: e.getBoundingClientRect().y })));
-        assert.equal(boxes[0].y, boxes[1].y);
-        assert.ok(boxes[1].x > boxes[0].x);
+        if (width <= 700) assert.ok(boxes[1].y > boxes[0].y);
+        else {
+          assert.equal(boxes[0].y, boxes[1].y);
+          assert.ok(boxes[1].x > boxes[0].x);
+        }
       }
       if (view === "files") await page.locator("[data-ui-image]").evaluate((i) => i.decode());
       if (view === "host") {
@@ -168,16 +256,9 @@ try {
     assert.equal(await page.locator("[role=tab][aria-selected=true]").getAttribute("data-view"), "terminal");
     await page.keyboard.press("ArrowRight");
     assert.equal(await page.locator("[role=tab][aria-selected=true]").getAttribute("data-view"), "files");
-    assert.equal(await page.locator("#contribute a").count(), 2);
-    assert.equal(await page.locator("[data-asset]").count(), 9);
-    assert.equal(await page.getByRole("link", { name: "Installer ↓", exact: true }).count(), 1);
-    assert.equal(await page.getByRole("link", { name: "ZIP ↓", exact: true }).count(), 1);
+    assert.equal(await page.locator("#contribute a").count(), 3);
     await verifyDownloadLinks(page, ReleaseVersion);
-    const details = page.locator(".mac-import summary");
-    await details.click();
-    assert.equal(await page.getByText("Unzip the app", { exact: false }).isVisible(), true);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-    await details.click();
+    await testChooser(page);
     await page.locator("#download").screenshot({ path: Output + "/" + name + "-downloads.png" });
     console.log(
       name +
@@ -193,6 +274,9 @@ try {
   assert.equal(await page.locator(`[data-asset][href*="/v${ReleaseVersion}/"]`).count(), 9);
   await verifyDownloadLinks(page, ReleaseVersion);
   assert.equal(await page.locator("[role=tab]:enabled").count(), 0);
+  assert.ok(await page.locator(".chooser").isHidden());
+  await page.locator("#native summary").click();
+  assert.equal(await page.locator("[data-asset]:visible").count(), 9);
   await nojs.close();
   const offline = await Browser.newContext();
   await offline.route(ReleaseApiUrl, (r) => r.abort());
@@ -202,26 +286,32 @@ try {
   assert.equal(await p.locator(`[data-asset][href*="/v${ReleaseVersion}/"]`).count(), 9);
   await verifyDownloadLinks(p, ReleaseVersion);
   await offline.close();
-  const partial = await Browser.newContext();
-  const incomplete = releaseFixture("99.0.0");
-  incomplete.assets.shift();
-  await partial.route(ReleaseApiUrl, (route) => route.fulfill({ json: incomplete }));
-  const partialPage = await partial.newPage();
-  await partialPage.goto(Url);
-  await partialPage.waitForFunction(() =>
-    document.querySelector("[data-release-status]").textContent.includes("Check GitHub")
-  );
-  await verifyDownloadLinks(partialPage, ReleaseVersion);
-  await partial.close();
+  const partial = releaseFixture("99.0.0");
+  partial.assets.pop();
+  const wrongUrl = releaseFixture("99.0.0");
+  wrongUrl.assets[0].browser_download_url = wrongUrl.assets[1].browser_download_url;
+  for (const json of [partial, wrongUrl, releaseFixture("0.0.1")]) {
+    const invalid = await Browser.newContext();
+    await invalid.route(ReleaseApiUrl, (route) => route.fulfill({ json }));
+    const fallback = await invalid.newPage();
+    await fallback.goto(Url);
+    await fallback.waitForFunction(() =>
+      document.querySelector("[data-release-status]").textContent.includes("Check GitHub")
+    );
+    await verifyDownloadLinks(fallback, ReleaseVersion);
+    await invalid.close();
+  }
+  await testDetection();
   const updated = await Browser.newContext();
   await mockRelease(updated, "99.0.0");
   const updatedPage = await updated.newPage();
-  await updatedPage.goto(Url);
+  await updatedPage.goto(new URL("#native", Url).href);
+  assert.ok(await updatedPage.locator('[data-asset="native"]').isVisible());
   await updatedPage.waitForFunction(() => document.querySelector("[data-version]").textContent === "v99.0.0");
   await verifyDownloadLinks(updatedPage, "99.0.0");
   await updated.close();
   assert.deepEqual(Errors, []);
-  console.log("No-JavaScript, release API fallbacks and nine-asset release updates passed; no page or asset errors");
+  console.log("Desktop choices, no-JavaScript downloads, API fallbacks and nine-asset release updates passed.");
 } finally {
   await Browser.close();
 }

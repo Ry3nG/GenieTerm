@@ -9,7 +9,7 @@ npm run site:build
 python3 -m http.server 58764 --bind 127.0.0.1 --directory site
 ```
 
-The film plays inline with native controls. Terminal shows two generated states side by side; Files is a fixed render. Host supports its native navigation, metrics, process table and ports. Command AI supports Write, Fix and Explain with local responses, then inserts the result into an xterm prompt. Its AI handoff preview copies only the sample context and simulates the new terminal; the website never launches a CLI or calls an AI service.
+The film plays inline with native controls. Terminal shows two generated states, stacked on narrow screens. Files is a fixed render. Host supports its native navigation, metrics, process table and ports. Command AI supports Write, Fix and Explain with local responses, then inserts the result into an xterm prompt. Its AI handoff preview copies only the sample context and simulates the new terminal. The website never launches a CLI or calls an AI service.
 
 ## Reproduce the interface renders
 
@@ -35,9 +35,9 @@ node scripts/verify-site-renders.mjs
 
 ## Downloads and contribution
 
-Static links point to the last verified stable release. JavaScript updates them from GitHub's latest stable release API with a bounded timeout and repository URL validation. Keep fallback links current when preparing a release.
+Static links point to the last verified stable release. JavaScript updates them from GitHub's latest stable release API with a bounded timeout and repository URL validation. Update fallback links after publication. A newer release must have all nine matching uploads before any link changes.
 
-The contribution section links to the guide and issues.
+The download chooser recommends Desktop. It uses browser hints locally to suggest a platform and architecture. An ambiguous Mac always requires a chip choice. All installers are available without JavaScript. Link to `#installers` for Desktop formats or `#native` for the Apple silicon edition. The footer links to the documentation, issues and contribution guide.
 
 The landing page uses the terminal view initially; Host and Command AI load on selection. Both interactive frames reuse the site's compact WOFF2 fonts. Rebuild these from the product's fonts with `python scripts/subset-site-fonts.py` after installing `fonttools[woff]` in a development environment. The GitHub mark is from Primer Octicons; its license is in `img/github-mark.LICENSE.txt`.
 
@@ -50,4 +50,4 @@ node scripts/verify-site.mjs https://ry3ng.github.io/GenieTerm/
 
 Checks cover desktop and mobile layouts, inline playback, interface selection, terminal comparison, Host navigation, Command AI interactions, keyboard navigation, downloads and JavaScript/API fallbacks. Screenshots go to `artifacts/site-qa/`.
 
-Regenerate the social image with `node scripts/generate-site-social.mjs`.
+The social card uses the product film still in `media/overview.jpg`.
