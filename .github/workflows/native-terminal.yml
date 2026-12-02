@@ -9,6 +9,7 @@ on:
             - "pkg/jobmanager/**"
             - "pkg/wshutil/**"
             - "pkg/streamclient/**"
+            - "pkg/wcore/**"
             - "pkg/util/shellutil/shellintegration/**"
             - "Taskfile.yml"
             - ".github/workflows/native-terminal.yml"
@@ -37,7 +38,7 @@ jobs:
             - name: Install shared command helpers
               run: npm ci --ignore-scripts --no-audit --no-fund
             - name: Check request lifetimes and stream delivery
-              run: go test ./pkg/wshutil ./pkg/streamclient
+              run: go test ./pkg/wshutil ./pkg/streamclient ./pkg/wcore
             - name: Build and test the native window with the repository helper
               run: task native:test
             - name: Check benchmark driver and build window capture probe
