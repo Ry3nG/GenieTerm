@@ -23,6 +23,114 @@ struct CommandMark: Decodable, Equatable {
     let running: Bool
     let started: Int64
     let directory: String
+    var outputrow: Int?
+    var endrow: Int?
+
+    var failed: Bool { !running && (exitcode ?? 0) != 0 }
+    var status: String { running ? "Running" : exitcode.map { "Exit \($0)" } ?? "Finished" }
+}
+
+private final class AskCommandButton: ChromeButton {
+    let label: String
+    init(_ label: String) {
+        self.label = label
+        super.init("sparkles", "\(label) with AI")
+    }
+    required init?(coder: NSCoder) { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        Chrome.accent.withAlphaComponent(hovered ? 0.23 : 0.1).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        Chrome.symbol(symbol, Chrome.accent, x: 12, y: bounds.midY, size: 10)
+        Chrome.label(label, Chrome.accent, x: 23, y: bounds.midY, width: bounds.width - 24,
+                     size: 11, weight: .semibold)
+    }
+}
+
+// Reused across commands. Hovering a command never scans retained scrollback.
+private final class CommandToolbar: NSView {
+    private var controls = [(String, ChromeButton, CGFloat)]()
+    var perform: ((String) -> Void)?
+    private var mark: CommandMark?
+    private var metrics: (NSSize,Bool,Bool) = (.zero,false,false)
+    private var labelWidth: CGFloat = 0
+    private var feedback: String?
+    private var clearMessage: DispatchWorkItem?
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        for (action, icon, title) in [
+            ("previous", "chevron.up", "Previous command"),
+            ("next", "chevron.down", "Next command"),
+            ("live", "arrow.down.to.line", "Jump past output"),
+            ("rerun", "arrow.clockwise", "Run command again"),
+            ("copy", "terminal", "Copy command"),
+            ("output", "doc.on.doc", "Copy output"),
+            ("inspector", "doc.text.magnifyingglass", "Inspect and find in output"),
+        ] { add(action, ChromeButton(icon, title), 25) }
+        add("explain", AskCommandButton("Explain"), 70)
+        add("fix", AskCommandButton("Fix"), 47)
+    }
+    required init?(coder: NSCoder) { nil }
+    private func add(_ name: String, _ button: ChromeButton, _ width: CGFloat) {
+        button.invoke = { [weak self] in self?.perform?(name) }
+        controls.append((name, button, width))
+        addSubview(button)
+    }
+    func update(_ mark: CommandMark, ai: Bool, atPrompt: Bool) {
+        // The anchor moves while output scrolls; the controls don't.
+        if metrics == (bounds.size,ai,atPrompt), let old = self.mark, old.streamid == mark.streamid,
+           old.text == mark.text, old.exitcode == mark.exitcode, old.running == mark.running { return }
+        metrics = (bounds.size,ai,atPrompt)
+        if self.mark?.streamid != mark.streamid { feedback = nil }
+        self.mark = mark
+        let stacked = bounds.height > 42
+        var x = bounds.width - 6
+        for (action, button, width) in controls.reversed() {
+            let show = (action != "fix" || (ai && mark.failed)) &&
+                (action != "explain" || (ai && !mark.running))
+            button.isHidden = !show || x - width < (stacked ? 3 : 110)
+            guard !button.isHidden else { continue }
+            button.isEnabled = (action != "rerun" || atPrompt) && (action != "output" || !mark.running)
+            button.alphaValue = button.isEnabled ? 1 : 0.42
+            button.frame = NSRect(x: x - width, y: 5, width: width, height: 24)
+            x -= width + (width > 25 ? 4 : 0)
+        }
+        labelWidth = stacked ? bounds.width - 8 : x - 4
+        toolTip = "\(mark.text) · \(mark.status) · Click to select output"
+        setAccessibilityLabel("\(mark.status) · \(mark.text)")
+        needsDisplay = true
+    }
+    func message(_ text: String) {
+        clearMessage?.cancel()
+        feedback = text
+        needsDisplay = true
+        let clear = DispatchWorkItem { [weak self] in self?.feedback = nil; self?.needsDisplay = true }
+        clearMessage = clear
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: clear)
+    }
+    override func mouseDown(with event: NSEvent) { perform?("select") }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let mark else { return }
+        let tint: NSColor = mark.failed ? .systemRed : mark.running ? Chrome.accent :
+            mark.exitcode == 0 ? .systemGreen : Chrome.secondary
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx:0.5,dy:0.5), xRadius:7, yRadius:7)
+        Chrome.raised.setFill()
+        shape.fill()
+        (mark.failed ? tint.withAlphaComponent(0.38) : Chrome.line).setStroke()
+        shape.stroke()
+        let y = bounds.height - 17
+        Chrome.symbol(mark.failed ? "xmark" : mark.running ? "play.circle" : "checkmark.circle",
+                      tint, x:17, y:y, size:mark.failed ? 11 : 14)
+        if let feedback {
+            Chrome.label(feedback, Chrome.text, x:32, y:y, width:labelWidth - 32)
+        } else {
+            let text = String(mark.text.prefix(160)).components(separatedBy: .newlines).joined(separator:" ")
+            let line = NSAttributedString(string:text, attributes:[
+                .font:NSFont.monospacedSystemFont(ofSize:11,weight:.medium), .foregroundColor:Chrome.text,
+            ])
+            line.draw(in:NSRect(x:32,y:y,width:max(0,labelWidth - 34),height:14))
+            Chrome.label(mark.status, mark.failed ? tint : Chrome.secondary, x:32, y:y-7, width:78, size:10.5)
+        }
+    }
 }
 
 struct ShellInput: Decodable, Equatable {
@@ -72,11 +180,14 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
     var suggestions: PromptSuggestions?
     var mirrored: ShellInput?
     var inspectMark: String?
+    private var commandBar: CommandToolbar?
+    private var pinnedMark: String?
+    private var hoveredMark: String?
     private var motionArea: NSTrackingArea?
     private var wave: WaveTerminal?
     private var wake: ScreenWake?
     private(set) var screen: Screen?
-    private(set) var windowTitle = "GenieTerm Native"
+    private(set) var windowTitle = "GenieTerm Preview"
     private(set) var tabTitle = "Terminal"
     var titleChanged: (() -> Void)?
     var presentTool: ((String) -> Void)?
@@ -94,7 +205,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
     var fontSize: Double { Double(font.pointSize) }
     private var semantic: Bool { options["term:presentation"] as? String != "classic" }
     private var left: CGFloat { semantic ? 29 : 12 }
-    private let top: CGFloat = 10
+    private var top: CGFloat { 10 + (commandBar.map { $0.frame.maxY } ?? 0) }
     private lazy var cellWidth = ("M" as NSString).size(withAttributes: [.font: font]).width
     private lazy var cellHeight = ceil(font.ascender - font.descender + font.leading + 1)
     private lazy var fonts = fontFaces()
@@ -180,6 +291,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
         theme = themes[name] as? [String: Any] ?? [:]
         updatePalette()
         setFontSize(settings["term:fontsize"] as? Double ?? 14)
+        updateCommandBar()
         resizeGrid()
         updateGutter()
         suggestions?.enabled = settings["term:commandcomposer"] as? Bool != false
@@ -320,7 +432,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
             do { try await channel.start() } catch {
                 guard wave === channel else { return }
                 tabTitle = error.localizedDescription
-                windowTitle = "GenieTerm Native — " + tabTitle
+                windowTitle = "GenieTerm Preview — " + tabTitle
                 titleChanged?()
             }
         }
@@ -344,11 +456,13 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
 
     private func gridSize() -> (Int, Int) {
         (min(65535, max(2, Int((bounds.width - left - 12) / cellWidth))),
-         min(65535, max(2, Int((bounds.height - top * 2) / cellHeight))))
+         min(65535, max(2, Int((bounds.height - top - 10) / cellHeight))))
     }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        suggestions?.dismiss()
+        updateCommandBar()
         resizeGrid()
     }
 
@@ -386,12 +500,20 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
         defer { gt_free_string(json) }
         lastRead = ProcessInfo.processInfo.systemUptime
         guard let next = try? decoder.decode(Screen.self, from: Data(bytes: json, count: strlen(json))) else {
-            windowTitle = "GenieTerm Native — Invalid terminal snapshot"
+            windowTitle = "GenieTerm Preview — Invalid terminal snapshot"
             if window.firstResponder === self { window.title = windowTitle }
             return
         }
         let old = screen
         screen = next
+        if old?.latest?.streamid != next.latest?.streamid {
+            pinnedMark = nil
+            hoveredMark = nil
+        }
+        if old?.commands != next.commands || old?.latest != next.latest || old?.atprompt != next.atprompt ||
+            old?.altscreen != next.altscreen || old?.exit != next.exit {
+            updateCommandBar()
+        }
         if old?.cursor != next.cursor || old?.exit != next.exit { updateBlink(); setNeedsDisplay(cursorRect) }
         if old?.reportfocus != next.reportfocus { syncFocus() }
         if old?.commands != next.commands { updateGutter() }
@@ -400,15 +522,15 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
             old?.latest?.exitcode != next.latest?.exitcode || old?.exit != next.exit || old?.directory != next.directory {
             if let reason = next.exit {
                 tabTitle = reason.isEmpty ? "Session ended" : reason
-                windowTitle = "GenieTerm Native — " + tabTitle
+                windowTitle = "GenieTerm Preview — " + tabTitle
             } else if let command = next.latest, !command.text.isEmpty {
                 let text = command.text.components(separatedBy: .controlCharacters).joined(separator: " ")
                 let status = command.running ? "running" : command.exitcode.map { "exit " + String($0) }
                 tabTitle = String(text.prefix(48))
-                windowTitle = "GenieTerm Native — " + String(text.prefix(100)) + (status.map { "  ·  " + $0 } ?? "")
+                windowTitle = "GenieTerm Preview — " + String(text.prefix(100)) + (status.map { "  ·  " + $0 } ?? "")
             } else {
                 tabTitle = "Terminal"
-                windowTitle = "GenieTerm Native"
+                windowTitle = "GenieTerm Preview"
             }
             if window.firstResponder === self { window.title = windowTitle }
             titleChanged?()
@@ -479,10 +601,6 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
         else if mark.exitcode == 0 { tint = color(light ? 0x11714b : 0x70d7ad) }
         else { tint = color(screen.foreground).withAlphaComponent(0.65) }
         let frame = markerRect(mark.row)
-        if failed {
-            tint.withAlphaComponent(0.085).setFill()
-            NSBezierPath(roundedRect: rowRect(mark.row).insetBy(dx: 5, dy: 0), xRadius: 4, yRadius: 4).fill()
-        }
         let radius = min(7, (cellHeight - 1) / 2)
         let point = { (x: CGFloat, y: CGFloat) in NSPoint(x: frame.midX + x * radius, y: frame.midY + y * radius) }
         let circle = NSBezierPath(ovalIn: NSRect(origin: point(-1, -1), size: NSSize(width: radius * 2, height: radius * 2)))
@@ -552,8 +670,17 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
         guard limit > first else { return }
         let selection = selectedPoints
         if semantic {
-            for mark in screen.commands where (first..<limit).contains(mark.row) {
-                drawMarker(mark, screen: screen)
+            for (index,mark) in screen.commands.enumerated() where mark.row < limit {
+                let next = index + 1 < screen.commands.count ? screen.commands[index+1].row :
+                    (screen.atprompt ? screen.cursor.row : screen.cursor.row + 1)
+                let end = max(mark.row + 1, min(next, screen.rows))
+                if mark.failed && end > first {
+                    var rect = rowRect(mark.row).insetBy(dx:5,dy:0)
+                    rect.size.height = cellHeight * CGFloat(end - mark.row)
+                    color(isLight(background) ? 0xc73448 : 0xff776a).withAlphaComponent(0.085).setFill()
+                    NSBezierPath(roundedRect:rect,xRadius:4,yRadius:4).fill()
+                }
+                if mark.row >= first { drawMarker(mark, screen: screen) }
             }
         }
         for row in first..<limit {
@@ -621,6 +748,14 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
         window?.makeFirstResponder(self)
         keepSelection = false
         if reportMouse(event, button: 0) { return }
+        if let mark = marker(at: convert(event.locationInWindow, from: nil)) {
+            keepSelection = true
+            hoveredMark = nil
+            pinnedMark = mark.streamid
+            updateCommandBar()
+            if event.clickCount >= 2 { commandAction("inspector") }
+            return
+        }
         let point = pointAt(event)
         if event.modifierFlags.contains(.command) || event.clickCount >= 2, let screen, let core {
             let visible = point.row + screen.offset
@@ -656,12 +791,9 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
             needsDisplay = true
             return
         }
-        if let mark = marker(at: convert(event.locationInWindow, from: nil)) {
-            keepSelection = true
-            inspectMark = mark.streamid
-            presentTool?("inspector")
-            return
-        }
+        pinnedMark = nil
+        hoveredMark = screen?.commands.last { $0.row == point.row + (screen?.offset ?? 0) }?.streamid
+        updateCommandBar()
         if !event.modifierFlags.contains(.shift) || start == nil { start = point }
         end = point
         needsDisplay = true
@@ -705,20 +837,32 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
         guard let mark = marker(at: point) else { return "" }
         let status = mark.running ? "Running" : mark.exitcode.map { "Exit \($0)" } ?? "Exit status unknown"
-        return "\(status) · Inspect command"
+        return "\(status) · Click to select command · Double-click to inspect output"
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let motionArea { removeTrackingArea(motionArea) }
         motionArea = nil
-        guard screen?.mousemotion == true else { return }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .inVisibleRect, .activeInKeyWindow], owner: self)
+        guard screen?.mousemotion == true || commandBar != nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .inVisibleRect, .activeInKeyWindow], owner: self)
         addTrackingArea(area)
         motionArea = area
     }
 
-    override func mouseMoved(with event: NSEvent) { _ = reportMouse(event, button: 35) }
+    override func mouseMoved(with event: NSEvent) {
+        if reportMouse(event, button: 35) { return }
+        let point = convert(event.locationInWindow, from: nil)
+        guard pinnedMark == nil, commandBar != nil, point.y >= top, point.x < left,
+              let mark = marker(at: point), mark.streamid != hoveredMark else { return }
+        hoveredMark = mark.streamid
+        updateCommandBar()
+    }
+    override func mouseExited(with event: NSEvent) {
+        guard hoveredMark != nil else { return }
+        hoveredMark = nil
+        updateCommandBar()
+    }
     override func otherMouseDown(with event: NSEvent) { _ = reportMouse(event, button: 1) }
     override func otherMouseDragged(with event: NSEvent) { _ = reportMouse(event, button: 33) }
     override func otherMouseUp(with event: NSEvent) { _ = reportMouse(event, button: 1, released: true) }
@@ -803,6 +947,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
     }
 
     override func scrollWheel(with event: NSEvent) {
+        suggestions?.dismiss()
         guard let core else { return }
         wheelRemainder += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / cellHeight : event.scrollingDeltaY
         let lines = Int32(clamping: Int(wheelRemainder))
@@ -821,8 +966,82 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
         }
     }
 
-    @objc func previousCommand(_ sender: Any?) { if let core { gt_jump_command(core, -1) } }
-    @objc func nextCommand(_ sender: Any?) { if let core { gt_jump_command(core, 1) } }
+    private var toolbarMark: CommandMark? {
+        guard let screen, !screen.altscreen, semantic else { return nil }
+        if let target = pinnedMark ?? hoveredMark,
+           let mark = screen.commands.first(where: { $0.streamid == target }) { return mark }
+        if screen.offset > 0, let first = screen.commands.first { return first }
+        return screen.latest
+    }
+
+    func activeCommand() -> CommandMark? {
+        guard let id = inspectMark ?? toolbarMark?.streamid ?? screen?.latest?.streamid else { return nil }
+        return retainedCommands().first { $0.streamid == id }
+    }
+
+    private func updateCommandBar() {
+        let previous = top
+        defer {
+            if top != previous { resizeGrid(); updateTrackingAreas(); updateGutter(); needsDisplay = true }
+        }
+        guard let mark = toolbarMark, !mark.text.isEmpty, bounds.height >= 130, bounds.width >= 190 else {
+            commandBar?.removeFromSuperview()
+            commandBar = nil
+            return
+        }
+        let bar = commandBar ?? CommandToolbar(frame:.zero)
+        if commandBar == nil {
+            commandBar = bar
+            bar.perform = { [weak self] in self?.commandAction($0) }
+            addSubview(bar, positioned:.below, relativeTo:nil)
+        }
+        bar.frame = NSRect(x:8, y:6, width:bounds.width - 16, height:bounds.width < 440 ? 64 : 34)
+        bar.update(mark, ai: options["term:commandcomposer"] as? Bool != false,
+                   atPrompt: screen?.atprompt == true && screen?.exit == nil)
+    }
+
+    func commandAction(_ action: String) {
+        guard let mark = toolbarMark else { return }
+        suggestions?.dismiss()
+        window?.makeFirstResponder(self)
+        pinnedMark = mark.streamid
+        hoveredMark = nil
+        func copyValue(_ value: String, _ feedback: String) {
+            guard !value.isEmpty else { commandBar?.message("No output"); return }
+            clipboard.clearContents()
+            clipboard.setString(value, forType:.string)
+            commandBar?.message(feedback)
+        }
+        switch action {
+        case "copy": copyValue(mark.text, "Copied command")
+        case "rerun": if !insertCommand(mark.text, run:true) { commandBar?.message("Prompt unavailable") }
+        case "previous": previousCommand(nil)
+        case "next": nextCommand(nil)
+        case "live": jump(to:0)
+        case "inspector", "explain", "fix":
+            inspectMark = mark.streamid
+            presentTool?(action)
+        case "output", "select":
+            guard let retained = activeCommand() else { commandBar?.message("Output expired"); return }
+            if action == "output" { copyValue(output(of: retained, limit:nil), "Copied output") }
+            else { jump(to:retained) }
+        default: break
+        }
+    }
+
+    private func moveCommand(_ direction: Int) {
+        let marks = retainedCommands()
+        let target = pinnedMark ?? hoveredMark
+        if let target, let i = marks.firstIndex(where:{ $0.streamid == target }) {
+            if marks.indices.contains(i + direction) { jump(to: marks[i + direction]) }
+            else if direction > 0 { jump(to:0) }
+        } else if let core {
+            gt_jump_command(core, Int32(direction))
+        }
+    }
+
+    @objc func previousCommand(_ sender: Any?) { moveCommand(-1) }
+    @objc func nextCommand(_ sender: Any?) { moveCommand(1) }
 
     func retainedCommands() -> [CommandMark] {
         guard let core, let result = gt_retained_commands(core) else { return [] }
@@ -831,16 +1050,73 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
     }
 
     func jump(to row: Int) {
+        if screen?.rows != requestedRows || screen?.cols != requestedCols { readScreen() }
         guard let core, let screen else { return }
+        pinnedMark = nil
+        hoveredMark = nil
+        clearSelection()
         gt_scroll(core, Int32(clamping: -row - screen.offset))
+        readScreen()
+        updateCommandBar()
     }
 
-    func capturedText(from first: Int, to last: Int, grid: Screen? = nil) -> String {
+    func jump(to command: CommandMark) {
+        guard let range = commandRows(command) else { return }
+        jump(to:command.row)
+        pinnedMark = command.streamid
+        selectRows(range.isEmpty ? command.row..<max(command.row + 1, range.lowerBound) : range)
+        updateCommandBar()
+    }
+
+    func selectRows(_ rows: Range<Int>) {
+        guard let screen, !rows.isEmpty else { return }
+        start = GridPoint(col:0, row:rows.lowerBound)
+        end = GridPoint(col:screen.cols, row:rows.upperBound - 1)
+        needsDisplay = true
+    }
+
+    @discardableResult
+    func find(_ query: String, direction: Int, reset: Bool = false) -> Bool {
+        guard let core, let screen, !query.isEmpty else { clearSelection(); return false }
+        let backwards = direction < 0
+        let origin: GridPoint
+        if !reset, let (a,b) = selectedPoints {
+            origin = backwards ? GridPoint(col:a.col - 1,row:a.row) : b
+        } else {
+            origin = backwards ? GridPoint(col:screen.cols-1,row:screen.rows-1-screen.offset) :
+                GridPoint(col:0,row:-screen.offset)
+        }
+        guard let raw = gt_find(core,query,Int32(clamping:origin.row),Int32(clamping:origin.col),backwards) else {
+            clearSelection()
+            return false
+        }
+        defer { gt_free_string(raw) }
+        guard let hit = try? decoder.decode([Int].self,from:Data(bytes:raw,count:strlen(raw))), hit.count == 4 else { return false }
+        jump(to:hit[0] - screen.rows / 2)
+        start = GridPoint(col:hit[1],row:hit[0])
+        end = GridPoint(col:hit[3],row:hit[2])
+        needsDisplay = true
+        if let window, let stack = ToolPanels.shared.surface(in:window), stack.current?.title == "Find in Terminal" {
+            let first = rowRect(hit[0] + (self.screen?.offset ?? 0))
+            let lower = first.minY < 104 && first.midY < bounds.midY
+            if lower != stack.current?.lowerFind {
+                stack.current?.lowerFind = lower
+                stack.needsLayout = true
+            }
+        }
+        return true
+    }
+
+    func capturedText(from first: Int, to last: Int, grid: Screen? = nil, limit: Int? = 262144) -> String {
+        // A preview can skip older rows. Explicit copies may include all retained output.
+        let start = limit.map { max(first,last - $0) } ?? first
         guard let core, let screen = grid ?? screen, first <= last,
-              let str = gt_text_range(core, 0, Int32(clamping: first + screen.offset),
+              let str = gt_text_range(core, 0, Int32(clamping: start + screen.offset),
                                       Int32(screen.cols), Int32(clamping: last + screen.offset)) else { return "" }
         defer { gt_free_string(str) }
-        return String(String(cString: str).suffix(262144))
+        let text = String(cString:str)
+        guard let limit, text.utf8.count > limit else { return text }
+        return String(text.suffix(limit))
     }
 
     func search(_ query: String, rows: Range<Int>) -> [[Int]] {
@@ -903,6 +1179,11 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
 
     private func sendBytes(_ data: Data) {
         guard let core, !data.isEmpty, screen?.exit == nil else { return }
+        if hoveredMark != nil || pinnedMark != nil {
+            hoveredMark = nil
+            pinnedMark = nil
+            updateCommandBar()
+        }
         clearSelection()
         if (screen?.offset ?? 0) > 0 { gt_scroll(core, -Int32.max) }
         write(data, to: core)

@@ -32,12 +32,12 @@ export CARGO_TARGET_DIR="$target"
 
 stage=$(mktemp -d "$target/bundle.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-app="$stage/GenieTerm Native.app"
+app="$stage/GenieTerm Preview.app"
 mkdir -p "$app/Contents/"{MacOS,Helpers,Resources}
 xcrun swiftc -O -whole-module-optimization -target "$arch-apple-macosx$MACOSX_DEPLOYMENT_TARGET" \
     -import-objc-header native/macos/native.h native/macos/*.swift \
     "$target/release/libgenieterm_native.a" -framework AppKit -framework CoreText \
-    -framework Security -Xlinker -dead_strip -o "$app/Contents/MacOS/GenieTerm Native"
+    -framework Security -Xlinker -dead_strip -o "$app/Contents/MacOS/GenieTerm Preview"
 cp native/macos/Info.plist "$app/Contents/Info.plist"
 cp build/icon.icns "$app/Contents/Resources/GenieTerm.icns"
 cp frontend/app/asset/genieterm-logo-{black,white}.png "$app/Contents/Resources/"
@@ -88,7 +88,7 @@ fi
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 
-destination="$target/GenieTerm Native.app"
+destination="$target/GenieTerm Preview.app"
 if [[ -d "$destination" ]]; then
     mv "$destination" "$stage/previous.app"
 fi

@@ -172,14 +172,19 @@ final class PaneSplit: NSSplitView, NSSplitViewDelegate {
 
     // Programmatic resizes preserve the ratios. Only a divider drag writes new ones.
     func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
-        guard subviews.count == node.children.count, !subviews.isEmpty else { return }
-        let total = node.children.reduce(0) { $0 + $1.size }
+        let views = arrangedSubviews
+        guard !views.isEmpty else { return }
+        // AppKit may request layout while an old split is being dismantled.
+        // Cover its bounds without touching the saved proportions.
+        let aligned = views.count == node.children.count
+        let total = aligned ? node.children.reduce(0) { $0 + $1.size } : Double(views.count)
         let length = isVertical ? bounds.width : bounds.height
-        let free = max(0, length - CGFloat(subviews.count - 1) * dividerThickness)
+        let free = max(0, length - CGFloat(views.count - 1) * dividerThickness)
         var start: CGFloat = 0
-        for (index, child) in subviews.enumerated() {
-            let extent = index == subviews.count - 1 ? max(0, length - start) :
-                floor(free * CGFloat(node.children[index].size / total))
+        for (index, child) in views.enumerated() {
+            let weight = aligned ? node.children[index].size : 1
+            let extent = index == views.count - 1 ? max(0, length - start) :
+                floor(free * CGFloat(weight / total))
             child.frame = isVertical ? NSRect(x: start, y: 0, width: extent, height: bounds.height) :
                 NSRect(x: 0, y: start, width: bounds.width, height: extent)
             start += extent + dividerThickness

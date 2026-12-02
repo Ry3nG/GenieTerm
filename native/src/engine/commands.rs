@@ -148,6 +148,7 @@ impl Perform for Observer {
 struct Block {
     streamid: String,
     anchor: Weak<CellExtra>,
+    last_input: Option<Weak<CellExtra>>,
     text: String,
     exitcode: Option<i32>,
     running: bool,
@@ -165,6 +166,10 @@ pub struct Input {
 pub struct Command {
     streamid: String,
     pub row: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outputrow: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endrow: Option<i32>,
     pub text: String,
     pub exitcode: Option<i32>,
     pub running: bool,
@@ -177,6 +182,8 @@ impl Block {
         Command {
             streamid: self.streamid.clone(),
             row,
+            outputrow: None,
+            endrow: None,
             text: self.text.clone(),
             exitcode: self.exitcode,
             running: self.running,
@@ -307,6 +314,30 @@ impl CommandTracker {
                 if self.blocks.len() == 500 {
                     self.blocks.pop_front();
                 }
+                // Shell preexec arrives after the command newline. Attach to the last
+                // input glyph, not the blank output cell about to be overwritten.
+                let cursor = term.grid().cursor.point;
+                let last_input = if cursor.column.0 == 0 && cursor.line > term.topmost_line() {
+                    let row = cursor.line - 1i32;
+                    let column = term.grid()[row][..]
+                        .iter()
+                        .rposition(|cell| {
+                            cell.c != ' ' && !cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                        })
+                        .unwrap_or(0);
+                    let point = Point::new(row, Column(column));
+                    let same = term.grid()[point]
+                        .extra
+                        .as_ref()
+                        .is_some_and(|extra| Arc::as_ptr(extra) == anchor.as_ptr());
+                    Some(if same {
+                        anchor.clone()
+                    } else {
+                        Self::anchor(term, point)
+                    })
+                } else {
+                    None
+                };
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -317,6 +348,7 @@ impl CommandTracker {
                     started,
                     directory: self.directory.clone(),
                     anchor,
+                    last_input,
                     text,
                     exitcode: None,
                     running: true,
@@ -337,9 +369,59 @@ impl CommandTracker {
     }
 
     pub fn retained(&self, term: &Term<Replies>) -> Vec<Command> {
-        self.positions(term, term.topmost_line().0, term.screen_lines() as i32)
-            .into_iter()
-            .map(|(row, i)| self.blocks[i].snapshot(row))
+        let positions = self.positions(term, term.topmost_line().0, term.screen_lines() as i32);
+        // Only tools need precise ranges. Avoid extra scans on every visible frame.
+        let contains = |row: i32, anchor: &Weak<CellExtra>| {
+            term.grid()[Line(row)][..].iter().any(|cell| {
+                cell.extra
+                    .as_ref()
+                    .is_some_and(|extra| Arc::as_ptr(extra) == anchor.as_ptr())
+            })
+        };
+        let cursor = term.grid().cursor.point.line.0;
+        let mut end = cursor + 1;
+        if self.atprompt {
+            end = cursor;
+            if let Some(anchor) = &self.prompt {
+                if anchor.strong_count() != 0 {
+                    end = (term.topmost_line().0..=cursor)
+                        .rev()
+                        .find(|row| contains(*row, anchor))
+                        .unwrap_or(cursor);
+                }
+            }
+            while end > term.topmost_line().0
+                && term.grid()[Line(end - 1)][term.last_column()]
+                    .flags
+                    .contains(Flags::WRAPLINE)
+            {
+                end -= 1;
+            }
+        }
+        positions
+            .iter()
+            .enumerate()
+            .map(|(idx, &(row, i))| {
+                let block = &self.blocks[i];
+                let mut command = block.snapshot(row);
+                let limit = positions.get(idx + 1).map_or(end, |p| p.0).max(row + 1);
+                let mut last = block
+                    .last_input
+                    .as_ref()
+                    .filter(|a| a.strong_count() != 0)
+                    .and_then(|a| (row..limit).find(|r| contains(*r, a)))
+                    .unwrap_or(row);
+                while last + 1 < limit
+                    && term.grid()[Line(last)][term.last_column()]
+                        .flags
+                        .contains(Flags::WRAPLINE)
+                {
+                    last += 1;
+                }
+                command.outputrow = Some(last + 1);
+                command.endrow = Some(limit);
+                command
+            })
             .collect()
     }
 

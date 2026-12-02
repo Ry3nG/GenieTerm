@@ -1,5 +1,5 @@
 // Copyright 2026, GenieTerm. Apache-2.0.
-// node native/tests/benchmark.mjs --native "/path/GenieTerm Native.app" --electron /Applications/GenieTerm.app --tabs 1,10 --runs 3 --out results.json [--pixels /path/to/pixels]
+// node native/tests/benchmark.mjs --native "/path/GenieTerm Preview.app" --electron /Applications/GenieTerm.app --tabs 1,10 --runs 3 --out results.json [--pixels /path/to/pixels]
 import { execFile, spawn } from "node:child_process";
 import { constants, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,9 +11,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 const exec = promisify(execFile);
 const directory = dirname(fileURLToPath(import.meta.url));
 const python = "/usr/bin/python3";
-const { values: args } = parseArgs({ options: Object.fromEntries(
+const { values: args } = parseArgs({ options: { "keep-position": { type: "boolean" }, ...Object.fromEntries(
   ["native", "electron", "pixels", "out", "runs", "tabs"].map((name) => [name, { type: "string" }])
-) });
+) } });
+if (args["keep-position"] && args.pixels) throw Error("Frame capture requires window placement.");
 const apps = ["native", "electron"].filter((kind) => args[kind]);
 const tabCounts = (args.tabs ?? "1").split(",").map(Number);
 const repetitions = Number(args.runs ?? 1);
@@ -23,8 +24,8 @@ if (!apps.length || !args.out || !Number.isSafeInteger(repetitions) || repetitio
 }
 const destination = resolve(args.out);
 const workload = join(directory, "workload.py");
-const toolDirectory = !args.pixels && mkdtempSync(join(tmpdir(), "gt-native-probe-"));
-const windowProbe = args.pixels ? resolve(args.pixels) : join(toolDirectory, "pixels");
+const toolDirectory = !args.pixels && !args["keep-position"] && mkdtempSync(join(tmpdir(), "gt-native-probe-"));
+const windowProbe = args.pixels ? resolve(args.pixels) : toolDirectory ? join(toolDirectory, "pixels") : null;
 if (toolDirectory) {
   process.once("exit", () => rmSync(toolDirectory, { recursive: true, force: true }));
   await exec("xcrun", ["swiftc", "-O", "-parse-as-library", join(directory, "pixels.swift"), "-o", windowProbe]);
@@ -147,7 +148,10 @@ async function measure(kind, tabs, run) {
       WAVETERM_CONFIG_HOME: join(home, "config"), WAVETERM_DATA_HOME: join(home, "data"),
       GENIETERM_SKIP_SINGLE_INSTANCE: "1" };
     for (const key of ["TMUX", "STY", "WAVETERM_JWT", "WAVETERM_BLOCKID", "WAVETERM_SWAPTOKEN", "GENIETERM_ORIGINAL_ZDOTDIR"]) delete env[key];
-    const exe = join(report.app, "Contents/MacOS", kind === "native" ? "GenieTerm Native" : "GenieTerm");
+    const info = JSON.parse((await exec("plutil", ["-convert", "json", "-o", "-", join(report.app, "Contents/Info.plist")])).stdout);
+    report.version = info.CFBundleShortVersionString;
+    report.build = info.CFBundleVersion;
+    const exe = join(report.app, "Contents/MacOS", info.CFBundleExecutable);
     const cmdArgs = kind === "native" ? ["--tabs", String(tabs)] : ["--remote-debugging-port=0", "--user-data-dir=" + profile];
     writeFileSync(join(home, "config", "settings.json"), JSON.stringify({ "autoupdate:enabled": false, "window:dimensions": "1050x708", "term:fontsize": 14 }));
     const start = performance.now();
@@ -159,25 +163,31 @@ async function measure(kind, tabs, run) {
     if (kind === "electron") await electronTabs(s, tabs);
     await poll(tabs + " interactive shell(s)", () => readyShells(home).length >= tabs);
     report.launchToShellsMs = performance.now() - start;
-    const placement = await exec(windowProbe, [String(s.app.pid), "--position"], { timeout: 10000 });
-    const display = JSON.parse(placement.stdout);
-    // The shipping app releases hidden WebGL contexts ten seconds after a tab becomes inactive.
-    await sleep(15000);
-    const geometry = (mode) => exec(windowProbe, [String(s.app.pid), mode, String(display.windowID)], { timeout: 10000 });
-    let verified;
-    try {
-      verified = await geometry("--verify");
-    } catch (error) {
-      if (!error.stderr?.includes("Benchmark window moved during idle")) throw error;
-      // Stage Manager may have moved the window to its thumbnail strip.
-      // Repeat the idle interval after restoring it, then check without resizing.
-      report.idleRepositioned = true;
-      await geometry("--position");
+    let display, beforeIdle;
+    if (windowProbe) {
+      const placement = await exec(windowProbe, [String(s.app.pid), "--position"], { timeout: 10000 });
+      display = JSON.parse(placement.stdout);
+      // The shipping app releases hidden WebGL contexts ten seconds after a tab becomes inactive.
       await sleep(15000);
-      verified = await geometry("--verify");
+      const geometry = (mode) => exec(windowProbe, [String(s.app.pid), mode, String(display.windowID)], { timeout: 10000 });
+      let verified;
+      try {
+        verified = await geometry("--verify");
+      } catch (error) {
+        if (!error.stderr?.includes("Benchmark window moved during idle")) throw error;
+        // Stage Manager may have moved the window to its thumbnail strip.
+        // Repeat the idle interval after restoring it, then check without resizing.
+        report.idleRepositioned = true;
+        await geometry("--position");
+        await sleep(15000);
+        verified = await geometry("--verify");
+      }
+      beforeIdle = JSON.parse(verified.stdout);
+      if (beforeIdle.displayID !== display.displayID) throw Error("Benchmark moved to another display");
+    } else {
+      report.requestedWindowSize = [1050, 708];
+      await sleep(15000);
     }
-    const beforeIdle = JSON.parse(verified.stdout);
-    if (beforeIdle.displayID !== display.displayID) throw Error("Benchmark moved to another display");
     const { idle, shells } = await poll(tabs + " live shells in the app process tree", async () => {
       const idle = await snapshot(s);
       const ready = new Set(readyShells(home));

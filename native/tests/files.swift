@@ -76,6 +76,7 @@ func testFiles(client: WaveClient) async throws {
     catch is CancellationError {}
     guard try fm.contentsOfDirectory(atPath: target.path).count == 2 else { throw FileProblem("Unfinished transfer remained.") }
 
+    try await testFileConflicts(client, folder: target, file: unique, bytes: replacement)
     pane.navigate(note, edit: true)
     await pane.reading?.value
     guard let editor = pane.editor, editor.isEditable else { throw FileProblem("Editor unavailable.") }
@@ -271,4 +272,123 @@ func testRemoteFiles(client: WaveClient, connection: String, directory: String) 
         throw error
     }
     try await store.delete(base)
+}
+
+@MainActor
+private func testFileConflicts(_ client: WaveClient, folder: FileLocation, file: FileLocation, bytes: Data) async throws {
+    let pane = NativeFilesView(client: client, block: ["meta": folder.block()], settings: [:]) { _ in }
+    defer { pane.dispose() }
+    pane.frame = NSRect(x: 0, y: 0, width: 310, height: 360)
+    await pane.reading?.value
+    func conflict() async throws -> UUID {
+        pane.enqueue([file], to: folder)
+        for _ in 0..<200 {
+            if let id = pane.conflictID {
+                pane.layoutSubtreeIfNeeded()
+                guard pane.content.bounds.height > 80 else { throw FileProblem("File list lost during name conflict.") }
+                return id
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        throw FileProblem("Expected an inline choice for an existing file.")
+    }
+    let other = try await pane.store.uniqueName(file, directory: false)
+    let first = try await conflict()
+    pane.resolveConflict(first, .keepBoth)
+    await pane.transfer?.value
+    guard try Data(contentsOf: other.url) == bytes else { throw FileProblem("Keep Both failed.") }
+    try FileManager.default.removeItem(at: other.url)
+    let second = try await conflict()
+    pane.resolveConflict(first, .keepBoth)
+    guard pane.conflictID == second else { throw FileProblem("Stale click affected another transfer.") }
+    pane.resolveConflict(second, .skip)
+    await pane.transfer?.value
+    _ = try await conflict()
+    pane.transfer?.cancel()
+    await pane.transfer?.value
+    _ = try await conflict()
+    pane.dispose()
+    await pane.transfer?.value
+    guard pane.conflictID == nil, try Data(contentsOf: file.url) == bytes,
+          !FileManager.default.fileExists(atPath: other.path) else {
+        throw FileProblem("Cancelling a file conflict changed the original or left a copy.")
+    }
+}
+
+@MainActor
+func testConnectionSwitch(_ manager: WorkspaceManager, window: WorkspaceWindow) async throws {
+    let env = ProcessInfo.processInfo.environment
+    guard env["GENIETERM_TEST_SSH"] == "1", let host = env["GENIETERM_TEST_FILE_CONNECTION"],
+          let remote = env["GENIETERM_TEST_FILE_DIRECTORY"], let tab = window.active else {
+        throw FileProblem("Connection switching requires the isolated SSH fixture.")
+    }
+    let names = ["a": SSHDisplay(["display:hidden": true]), "b": SSHDisplay(["display:name": "Build"])]
+    let ports = HostPort.rows([
+        ["pid": 4001, "address": "::", "port": 8080], ["pid": 4001, "address": "0.0.0.0", "port": 8080],
+        ["pid": 4002, "address": "::", "port": 8080], ["port": 70000],
+    ])
+    guard SSHDisplay.matching(["a","b"], config: names, query: "") == ["local","b"],
+          SSHDisplay.matching(["b"], config: names, query: "build") == ["b"],
+          !canChangeConnection(["view": "term", "controller": "cmd"]),
+          !canChangeConnection(["view": "term", "controller": "shell", "cmd:initscript.zsh": "true"]),
+          ports.map(\.address) == ["127.0.0.1","::1"] else {
+        throw FileProblem("Connection aliases, protected commands or listener grouping failed.")
+    }
+    let node = PaneNode(blockID: "a")
+    node.split(with: PaneNode(blockID: "b"), horizontal: true, before: false)
+    let split = PaneSplit(node: node, changed: {})
+    split.frame.size = NSSize(width: 700, height: 400)
+    let retained = NSView(), moved = NSView()
+    split.addSubview(retained)
+    split.addSubview(moved)
+    split.adjustSubviews()
+    moved.removeFromSuperview()
+    split.splitView(split, resizeSubviewsWithOldSize: split.frame.size)
+    guard retained.frame == split.bounds else { throw FileProblem("Split did not fill its bounds during remount.") }
+    let count = tab.panes.count
+    _ = try await manager.client.rpc("connensure", ["connname":host])
+    try await manager.addBlock(["view":"preview", "file":manager.client.configDirectory.path], in: window)
+    guard let fileID = tab.focusedPane?.id else { throw FileProblem("Missing Files pane.") }
+    for target in [host, "local"] {
+        try await manager.perform("change-connection", value: target, in: window)
+        guard let files = tab.focusedPane?.body as? NativeFilesView, tab.focusedPane?.id == fileID,
+              tab.panes.count == count + 1 else { throw FileProblem("Switch did not keep the Files pane.") }
+        await files.reading?.value
+        guard files.current?.directory == true, files.location.local == (target == "local"),
+              files.location.path == (target == "local" ? FileLocation("~").path : "~") else {
+            throw FileProblem("Files did not reset to the host home. " + files.status.stringValue)
+        }
+        let button = files.toolbar.arrangedSubviews.first { $0.toolTip == "File actions" } as? NSButton
+        button?.performClick(nil)
+        guard ToolPanels.shared.surface(in: window)?.current?.title == "File Actions",
+              let item = files.actionsMenu().item(withTitle: "New File…"), let action = item.action else {
+            throw FileProblem("File actions did not open inside the workspace.")
+        }
+        NSApp.sendAction(action, to: files, from: item)
+        guard ToolPanels.shared.surface(in: window)?.depth == 2, window.attachedSheet == nil else {
+            throw FileProblem("New file prompt did not keep its navigation context.")
+        }
+        ToolPanels.shared.dismiss(in: window)
+    }
+    try await manager.perform("close-block", in: window)
+
+    try await manager.addBlock(["view":"term", "controller":"shell", "term:durable":false], in: window)
+    guard let shellID = tab.focusedPane?.id else { throw FileProblem("Missing test shell.") }
+    for target in ["local", host, "local"] {
+        try await manager.perform("change-connection", value: target, in: window)
+        guard let shell = tab.focusedPane?.terminal, tab.focusedPane?.id == shellID,
+              tab.panes.count == count + 1 else { throw FileProblem("Switch did not keep the terminal pane.") }
+        let home = target == "local" ? env["HOME"] : remote
+        var ready = false
+        for _ in 0..<600 {
+            if let grid = shell.currentGrid(), grid.bracketedpaste, grid.latest?.running != true, URL(string: grid.directory)?.path == home {
+                ready = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        guard ready else { throw FileProblem("No interactive prompt on \(target) after switch (cwd \(shell.cwd)).") }
+    }
+    try await manager.perform("close-block", in: window)
+    print("In-place local/SSH/local shell and Files switches, inline file actions and port grouping passed.")
 }

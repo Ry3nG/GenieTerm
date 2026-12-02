@@ -13,7 +13,7 @@ extension NSAttributedString.Key {
 @MainActor
 final class MarkdownPreview: NSView, NSTextViewDelegate {
     private let text: NSTextView
-    private let contents = NSPopUpButton(frame: .zero, pullsDown: true)
+    private(set) var entries = [WorkspaceChoice]()
     private var headings: [Int] = []
     private var anchors: [String: Int] = [:]
     private(set) var rendering: Task<Void, Never>?
@@ -26,9 +26,6 @@ final class MarkdownPreview: NSView, NSTextViewDelegate {
         let document = text.attributedString()
         let full = NSRange(location: 0, length: document.length)
         let string = document.string as NSString
-        contents.addItem(withTitle: "Table of Contents")
-        contents.target = self
-        contents.action = #selector(selectHeading)
         var duplicates: [String: Int] = [:]
         document.enumerateAttribute(.markdownHeading, in: full) { value, range, stop in
             guard let level = value as? Int else { return }
@@ -41,10 +38,9 @@ final class MarkdownPreview: NSView, NSTextViewDelegate {
                 slug = base + "-" + String(duplicates[base]!)
             }
             anchors[slug] = headings.count
-            let item = NSMenuItem(title: String(title.prefix(120)), action: nil, keyEquivalent: "")
-            item.indentationLevel = max(0, level - 1)
-            item.tag = headings.count
-            contents.menu?.addItem(item)
+            entries.append(WorkspaceChoice(group: "Headings", title: String(title.prefix(180)),
+                                           symbol: "number", command: "jump", value: String(headings.count),
+                                           shortcut: "H\(level)"))
             headings.append(range.location)
             if headings.count == 1000 { stop.pointee = true }
         }
@@ -55,6 +51,9 @@ final class MarkdownPreview: NSView, NSTextViewDelegate {
             scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         if headings.count > 1 {
+            let contents = NSButton(title: "Contents", target: self, action: #selector(selectHeading))
+            contents.image = NSImage(systemSymbolName: "list.bullet", accessibilityDescription: nil)
+            contents.imagePosition = .imageLeading
             addSubview(contents)
             contents.controlSize = .small
             contents.translatesAutoresizingMaskIntoConstraints = false
@@ -84,10 +83,15 @@ final class MarkdownPreview: NSView, NSTextViewDelegate {
     func close() { rendering?.cancel() }
 
     @objc private func selectHeading() {
-        if let index = contents.selectedItem?.tag { jump(index) }
+        ToolPanels.shared.show("Contents", size: NSSize(width: 520, height: 440), in: self) { close in
+            WorkspaceBrowser(entries: self.entries, placeholder: "Find a heading", close: close) { [weak self] _, value in
+                if let index = Int(value) { self?.jump(index) }
+            }
+        }
     }
 
-    private func jump(_ index: Int) {
+    func jump(_ index: Int) {
+        guard headings.indices.contains(index) else { return }
         let range = NSRange(location: headings[index], length: 0)
         text.setSelectedRange(range)
         text.scrollRangeToVisible(range)

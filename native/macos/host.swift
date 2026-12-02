@@ -44,6 +44,7 @@ struct HostPane: View {
     private let live: Bool
     private static let sections = ["Overview", "Processes", "Ports", "Sessions"]
     @State private var section: String
+    @State private var expandedActions = false
     @State private var generation = UUID()
     @State private var connectionError = ""
     @State private var connected = false
@@ -103,16 +104,23 @@ struct HostPane: View {
     }
 
     private var actions: some View {
-        Menu {
-            Button("Terminal") { ctx.openView("term") }
-            Button("Files") { ctx.openView("preview") }
-            Button("SSH Connections…") { ctx.show("ssh") }
-            Button("Refresh Connection") { generation = UUID() }
+        Button { expandedActions.toggle() } label: {
+            Image(systemName: expandedActions ? "xmark" : "ellipsis").frame(width: 24, height: 24)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: expandedActions ? Chrome.hover : Chrome.raised)))
+        }.buttonStyle(.plain).help("Host actions").accessibilityLabel("Host actions")
+    }
+
+    private func action(_ title: String, _ symbol: String, _ run: @escaping () -> Void) -> some View {
+        Button {
+            expandedActions = false
+            run()
         } label: {
-            Image(systemName: "ellipsis").frame(width: 22, height: 22)
-        }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Host actions")
-        .accessibilityLabel("Host actions")
+            VStack(spacing: 3) {
+                Image(systemName: symbol).font(.system(size: 14, weight: .medium))
+                Text(title).font(.system(size: 11, weight: .medium)).lineLimit(1)
+            }.frame(maxWidth: .infinity, minHeight: 38)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: Chrome.raised)))
+        }.buttonStyle(.plain)
     }
 
     private var navigation: some View {
@@ -145,6 +153,14 @@ struct HostPane: View {
                         }
                     }
                 }.padding(.horizontal, 12).padding(.vertical, 10)
+                if expandedActions {
+                    HStack(spacing: 5) {
+                        action("Terminal", "terminal") { ctx.openView("term") }
+                        action("Files", "folder") { ctx.openView("preview") }
+                        action("Connect", "network") { ctx.show("ssh") }
+                        action("Refresh", "arrow.clockwise") { generation = UUID() }
+                    }.padding(.horizontal, 12).padding(.bottom, 10)
+                }
                 Color(nsColor: Chrome.line).frame(height: 1)
                 sectionView(width: frame.size.width)
             }

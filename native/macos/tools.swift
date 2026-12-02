@@ -79,34 +79,6 @@ struct ToolContext {
 }
 
 @MainActor
-final class ToolPanels: NSObject, NSWindowDelegate {
-    static let shared = ToolPanels()
-    private var panels = [ObjectIdentifier: NSWindow]()
-
-    func show<Content: View>(_ title: String, size: NSSize = NSSize(width: 630, height: 440),
-                             _ content: (@escaping () -> Void) -> Content) {
-        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
-                            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        panel.title = title
-        panel.contentMinSize = NSSize(width: min(450, size.width), height: min(320, size.height))
-        panel.isReleasedWhenClosed = false
-        panel.isFloatingPanel = false
-        panel.appearance = NSApp.keyWindow?.appearance
-        panel.delegate = self
-        let close: () -> Void = { [weak panel] in panel?.close() }
-        panel.contentView = NSHostingView(rootView: content(close).padding().frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onExitCommand(perform: close))
-        panels[ObjectIdentifier(panel)] = panel
-        panel.center()
-        panel.makeKeyAndOrderFront(nil)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        if let window = notification.object as? NSWindow { panels.removeValue(forKey: ObjectIdentifier(window)) }
-    }
-}
-
-@MainActor
 func installTools(client: WaveClient) {
     NativeHistory.shared.load(client.dataDirectory)
     _ = client.observe("userinput") { [weak client] event in
@@ -169,21 +141,21 @@ func showTool(_ action: String, client: WaveClient, terminal: TerminalView?, blo
     let ctx = ToolContext(client: client, terminal: terminal, block: block, open: open)
     let panels = ToolPanels.shared
     switch action {
-    case "ssh": panels.show("SSH Connections") { Connections(ctx: ctx, close: $0) }
-    case "sessions": panels.show("Durable Sessions") { Sessions(ctx: ctx, close: $0, all: true) }
-    case "settings": panels.show("Settings", size: NSSize(width: 610, height: 555)) { _ in NativeSettings(ctx: ctx) }
-    case "history": panels.show("Command History") { HistoryPanel(ctx: ctx, close: $0) }
-    case "ai", "explain", "fix": panels.show("Command AI", size: NSSize(width: 688, height: 600)) {
-        AIComposer(ctx: ctx, close: $0, mode: action == "ai" ? "compose" : action)
-    }
+    case "ssh": panels.show("SSH Connections", size: NSSize(width: 536, height: 520), in: terminal) { Connections(ctx: ctx, close: $0) }
+    case "sessions": panels.show("Durable Sessions", in: terminal) { Sessions(ctx: ctx, close: $0, all: true) }
+    case "settings": panels.show("Settings", size: NSSize(width: 790, height: 610), in: terminal) { NativeSettings(ctx: ctx, close: $0) }
+    case "history": panels.show("Command History", in: terminal) { HistoryPanel(ctx: ctx, close: $0) }
+    case "ai", "explain", "fix": showCommandAI(ctx: ctx, mode: action == "ai" ? "compose" : action)
     case "completion": terminal?.suggestions?.request(manual: true)
-    case "search", "inspector":
+    case "search":
         guard let terminal else { return }
-        panels.show(action == "inspector" ? "Command Output" : "Find in Terminal") {
-            OutputPanel(ctx: ctx, terminal: terminal, inspect: action == "inspector", close: $0)
+        panels.show("Find in Terminal", size:NSSize(width:380,height:92), in:terminal) {
+            TerminalFind(terminal:terminal,close:$0)
         }
+    case "inspector":
+        if let terminal { showInspector(ctx:ctx,terminal:terminal) }
     case "palette", "help":
-        panels.show(action == "help" ? "Quick Start" : "Command Palette") { ToolPalette(ctx: ctx, close: $0, help: action == "help") }
+        panels.show(action == "help" ? "Quick Start" : "Command Palette", in: terminal) { ToolPalette(ctx: ctx, close: $0, help: action == "help") }
     default: open(["action": action])
     }
 }
@@ -299,7 +271,7 @@ private struct ToolPalette: View {
     private func perform(_ item: NSMenuItem) {
         close()
         if let action = item.representedObject as? String {
-            ctx.open(["action": action, "value": String(item.tag)])
+            ctx.open(["action": action, "value": item.tag == 0 ? "" : String(item.tag)])
         } else if let selector = item.action {
             NSApp.sendAction(selector, to: item.target, from: item)
         }
@@ -346,21 +318,31 @@ private struct ToolPalette: View {
 }
 
 @MainActor
-private struct PaletteSearch: NSViewRepresentable {
+struct PaletteSearch: NSViewRepresentable {
     @Binding var query: String
     var navigate: (Int) -> Void
     var run: () -> Void
     var close: () -> Void
 
+    var placeholder = "Find an action or shortcut"
+
     func makeCoordinator() -> Delegate { Delegate(self) }
     func makeNSView(context: Context) -> NSSearchField {
         let field = NSSearchField()
-        field.placeholderString = "Find an action or shortcut"
+        field.placeholderString = placeholder
         field.delegate = context.coordinator
-        DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
+        DispatchQueue.main.async {
+            if field.isEnabled, !field.isHiddenOrHasHiddenAncestor { field.window?.makeFirstResponder(field) }
+        }
         return field
     }
-    func updateNSView(_ field: NSSearchField, context: Context) { context.coordinator.search = self }
+    func updateNSView(_ field: NSSearchField, context: Context) {
+        context.coordinator.search = self
+        field.isEnabled = context.environment.isEnabled
+        if field.stringValue != query, (field.currentEditor() as? NSTextInputClient)?.hasMarkedText() != true {
+            field.stringValue = query
+        }
+    }
 
     @MainActor
     final class Delegate: NSObject, NSSearchFieldDelegate {

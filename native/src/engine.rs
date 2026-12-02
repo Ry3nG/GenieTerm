@@ -10,7 +10,8 @@ use std::time::Instant;
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
+use alacritty_terminal::term::search::RegexSearch;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::{ansi, Parser};
 use commands::{CommandTracker, Observer};
@@ -214,6 +215,46 @@ impl Engine {
         };
         self.term
             .bounds_to_string(point(a.min(b)), point(a.max(b) - 1))
+    }
+
+    // Find directly in the terminal grid. Escape the user's literal text so
+    // regex operators cannot change the meaning of an ordinary search.
+    pub fn find(&self, query: &str, row: i32, col: i32, backwards: bool) -> Option<[i32; 4]> {
+        if query.is_empty() || query.len() > 4096 {
+            return None;
+        }
+        let mut literal = String::from("(?i)");
+        for ch in query.chars() {
+            if r"\.^$|()[]{}*+?".contains(ch) {
+                literal.push('\\');
+            }
+            literal.push(ch);
+        }
+        let mut regex = RegexSearch::new(&literal).ok()?;
+        let top = self.term.topmost_line().0;
+        let columns = self.term.columns() as i64;
+        let count = self.term.total_lines() as i64 * columns;
+        let pos = ((i64::from(row) - i64::from(top)) * columns + i64::from(col)).rem_euclid(count);
+        let origin = Point::new(
+            Line(top + (pos / columns) as i32),
+            Column((pos % columns) as usize),
+        );
+        let (direction, side) = if backwards {
+            (Direction::Left, Side::Right)
+        } else {
+            (Direction::Right, Side::Left)
+        };
+        let hit = self
+            .term
+            .search_next(&mut regex, origin, direction, side, None)?;
+        let first = hit.start();
+        let last = hit.end();
+        Some([
+            first.line.0,
+            first.column.0 as i32,
+            last.line.0,
+            (last.column.0 + 1) as i32,
+        ])
     }
 
     // Search logical lines (including soft wraps) without exporting the full grid.

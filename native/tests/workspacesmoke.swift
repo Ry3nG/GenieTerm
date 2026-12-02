@@ -51,12 +51,52 @@ private func testWorkspaceChrome() throws {
         let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
         guard host.superview?.hitTest(point) === button else { throw WaveError("Title bar tab is unreachable.") }
     }
+    // Primary navigation must not create a sheet, panel or secondary key window.
+    let panels = ToolPanels.shared
+    let tools = host.subviews.first(where: { $0.toolTip == "Tools" }) as? NSButton
+    tools?.performClick(nil)
+    guard let surface = panels.surface(in: window), surface.current?.title == "Tools",
+          surface.superview === host, window.attachedSheet == nil,
+          WorkspaceChoice.matching(WorkspaceChoice.tools, query: "terminal SSH").map(\.command) == ["ssh"] else {
+        throw WaveError("Missing inline searchable tools.")
+    }
+    host.showWorkspaces()
+    guard surface.depth == 2, surface.current?.title == "Workspaces" else {
+        throw WaveError("Workspace picker did not share navigation.")
+    }
+    surface.goBack()
+    host.hidesBar = true
+    host.layoutSubtreeIfNeeded()
+    guard surface.current?.title == "Tools", !surface.isHidden, panels.dismiss(in: window) else {
+        throw WaveError("Back or hiding tabs broke inline tools.")
+    }
+    host.hidesBar = false
+    let files: ToolData = ["meta": ["view": "preview", "file": "~"]]
+    host.configureWidgets([
+        "defwidget@files": ["blockdef": files, "label": "files", "display:order": -1],
+        "script": ["blockdef": ["meta": ["controller": "cmd", "cmd": "pwd", "view": "term"]]],
+        "hidden": ["blockdef": files, "display:hidden": true],
+        "other": ["blockdef": files, "workspaces": ["2"]]
+    ], workspaceID: "1")
+    let focused = host.widgets.first?.resolved(connection: "server", cwd: "/src")["meta"] as? ToolData
+    guard host.widgets.map(\.id) == ["defwidget@files", "script"], !host.widgetsVisible,
+          host.widgets[0].isStandardAction, !host.widgets[0].needsReview, host.widgets[1].needsReview,
+          focused?["file"] as? String == "/src", focused?["connection"] as? String == "server" else {
+        throw WaveError("Widget filtering, command review or directory selection failed.")
+    }
+    let full = host.paneFrame
+    host.widgetsVisible = true
+    guard host.paneFrame.width < full.width else { throw WaveError("Widget rail covered the active pane.") }
+    host.configure(["app:hidesidebar": true])
+    guard host.paneFrame == full, host.widgetsVisible else { throw WaveError("Hiding sidebars lost the widget preference.") }
+    host.widgetsVisible = false
     window.setFrame(NSRect(x: 0, y: 0, width: 380, height: 320), display: false)
     host.updateTabs(ids: ids, titles: ids, selected: ids[15])
     for position in ["top", "left"] {
         host.configure(["app:tabbar": position])
         host.layoutSubtreeIfNeeded()
-        guard let tab = list.subviews.last, strip.documentVisibleRect.contains(tab.frame),
+        guard host.toolFrame.width >= host.bounds.width - 12,
+              let tab = list.subviews.last, strip.documentVisibleRect.contains(tab.frame),
               let close = tab.subviews.first as? NSButton, !close.isHidden, tab.bounds.contains(close.frame) else {
             throw WaveError("Active tab or its close button is clipped in \(position) tab bar.")
         }
@@ -98,12 +138,29 @@ func testWorkspace(client: WaveClient) async throws {
         guard let window = manager.current, let first = window.active, let pane = first.focusedPane,
               let firstTerminal = pane.terminal else { throw WaveError("Initial terminal missing.") }
         let workspaceID = window.workspaceID
+        try await mutate {
+            let previous = window.host.widgetsVisible
+            try await manager.perform("toggle-widgets", in: window)
+            let record = try await manager.object("workspace:" + workspaceID)
+            try check((record["meta"] as? ToolData)?["layout:widgetsvisible"] as? Bool == !previous &&
+                      window.host.widgetsVisible == !previous, "Widget preference did not reach server and workspace.")
+            try await manager.perform("toggle-widgets", in: window)
+        }
         try await wait("initial interactive shell") { firstTerminal.screen?.bracketedpaste == true }
+        try await testToolNavigation(manager, window: window, terminal: firstTerminal)
         firstTerminal.send("echo 中文")
         try await wait("zsh prompt integration") { firstTerminal.promptInput?.text == "echo 中文" }
         let replacement = "nativeProbe=retained; sleep 0.4; printf '%s%s\\n' backstage- 中文"
         try check(firstTerminal.insertCommand(replacement, run: true), "Could not replace the live zsh command.")
-        try await mutate { try await manager.newTab(in: window) }
+        try await mutate {
+            try await manager.perform("rename-tab", in: window)
+            try check(ToolPanels.shared.surface(in: window)?.current?.title == "Rename Tab", "Tab renaming opened outside the workspace.")
+            manager.dispatch("close-block", in: window)
+            try check(!ToolPanels.shared.isPresented(in: window) && window.active === first, "Close should dismiss tools first.")
+            window.host.showTabs()
+            try await manager.newTab(in: window)
+            try check(!ToolPanels.shared.isPresented(in: window), "Tab switch left an old navigation target open.")
+        }
         guard let second = window.active, let term = second.focusedPane?.terminal else { throw WaveError("New tab missing.") }
         try check(second.id != first.id && firstTerminal.window == nil && term.window === window, "Tab switch left two tabs attached.")
         try await mutate {
@@ -192,6 +249,7 @@ func testWorkspace(client: WaveClient) async throws {
             restored.active?.focusedPane?.id == String(external.dropFirst(6)) && restored.active?.panes.count == 2
         }
         try await mutate { try await manager.perform("close-block", in: restored) }
+        try await mutate { try await testConnectionSwitch(manager, window: restored) }
         try await testVDOMContexts(manager, window: restored)
         if let extra = manager.window(for: temporaryWorkspace) {
             try await mutate {

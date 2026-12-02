@@ -24,6 +24,8 @@ class NativeToolView: NSView, NativeBlockLifecycle {
     let address = NSTextField()
     let content = NSView()
     let footer = NSStackView()
+    private let stack = NSStackView()
+    private var notice: NSView?
     let status = NSTextField(labelWithString: "")
     private(set) var disposed = false
     private var pendingUpdate: Task<Void, Never>?
@@ -35,7 +37,7 @@ class NativeToolView: NSView, NativeBlockLifecycle {
         self.meta = block["meta"] as? [String: Any] ?? [:]
         self.openBlock = open
         super.init(frame: .zero)
-        let stack = NSStackView(views: [toolbar, content, footer])
+        for row in [toolbar, content, footer] { stack.addArrangedSubview(row) }
         stack.orientation = .vertical
         stack.spacing = 0
         stack.alignment = .width
@@ -47,7 +49,7 @@ class NativeToolView: NSView, NativeBlockLifecycle {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
         for row in [toolbar, footer] {
-            row.spacing = 6
+            row.spacing = row === toolbar ? 2 : 6
             row.edgeInsets = NSEdgeInsets(top: 5, left: 7, bottom: 5, right: 7)
             row.distribution = .fill
             row.setHuggingPriority(.required, for: .vertical)
@@ -73,6 +75,9 @@ class NativeToolView: NSView, NativeBlockLifecycle {
             button.imagePosition = .imageOnly
         }
         button.bezelStyle = .texturedRounded
+        button.showsBorderOnlyWhileMouseInside = true
+        button.contentTintColor = Chrome.secondary
+        button.widthAnchor.constraint(equalToConstant: 25).isActive = true
         button.toolTip = title
         button.setAccessibilityLabel(title)
         toolbar.addArrangedSubview(button)
@@ -84,6 +89,18 @@ class NativeToolView: NSView, NativeBlockLifecycle {
         view.frame = content.bounds
         view.autoresizingMask = [.width, .height]
         content.addSubview(view)
+    }
+
+    func showNotice(_ view: NSView?) {
+        if let notice {
+            stack.removeArrangedSubview(notice)
+            notice.removeFromSuperview()
+        }
+        notice = view
+        if let view {
+            view.setContentHuggingPriority(.required, for: .vertical)
+            stack.insertArrangedSubview(view, at: stack.arrangedSubviews.count - 1)
+        }
     }
 
     func message(_ text: String, error: Bool = false) {

@@ -5,6 +5,7 @@ import AppKit
 extension WorkspaceManager {
     func dispatch(_ command: String, value: String = "", in target: WorkspaceWindow? = nil) {
         guard let window = target ?? current else { return }
+        if command == "close-block", value.isEmpty, ToolPanels.shared.dismiss(in: window) { return }
         if command == "focus-pane", let tab = window.active {
             focus(value, tab: tab, window: window, moveResponder: false)
             return
@@ -16,11 +17,19 @@ extension WorkspaceManager {
         guard windows[window.id] === window, let tab = window.active, let pane = tab.focusedPane else { return }
         switch command {
         case "new-window": try await newWindow()
+        case "widget": try await openWidget(value, in: window)
+        case "toggle-widgets":
+            _ = try await client.service("object", "UpdateObjectMeta",
+                ["workspace:" + window.workspaceID, ["layout:widgetsvisible": !window.host.widgetsVisible]])
+        case "workspaces": window.host.showWorkspaces()
+        case "tabs": window.host.showTabs()
         case "workspace": try await switchWorkspace(value, in: window)
         case "new-workspace", "rename-workspace", "delete-workspace", "workspace-earlier", "workspace-later":
-            try await workspaceAction(command, in: window)
+            try await workspaceAction(command, value: value, in: window)
         case "new-tab": try await newTab(in: window)
-        case "tab": try await activate(value, in: window)
+        case "tab":
+            ToolPanels.shared.dismiss(in: window)
+            try await activate(value, in: window)
         case "previous-tab", "next-tab", "tab-number":
             guard let current = window.tabIDs.firstIndex(of: tab.id) else { return }
             let count = window.tabIDs.count
@@ -28,7 +37,9 @@ extension WorkspaceManager {
             let index = command == "tab-number" ? (Int(value) ?? 0) - 1 : (current + offset + count) % count
             if window.tabIDs.indices.contains(index) { try await activate(window.tabIDs[index], in: window) }
         case "rename-tab":
-            if let name = ask("Tab name", current: tabName(tab)) { try await renameTab(name, in: window) }
+            editName("Rename Tab", name: tabName(tab), in: window) { name in
+                if window.active === tab { try await self.renameTab(name, in: window) }
+            }
         case "tab-earlier", "tab-later":
             try await moveTab(in: window, by: command == "tab-earlier" ? -1 : 1)
         case "close-tab":
@@ -94,6 +105,7 @@ extension WorkspaceManager {
             ToolPanels.shared.show("Feature Tour", size: NSSize(width: 450, height: 250)) {
                 FeatureTour(ctx: ctx, state: state, close: $0)
             }
+        case "change-connection": try await changeConnection(value, pane: pane, tab: tab, window: window)
         case "ssh", "ai", "explain", "fix", "history", "search", "settings", "help", "palette", "completion", "inspector", "sessions":
             showTool(command, client: client, terminal: pane.terminal, block: pane.object,
                      open: opener(tabID: tab.id, blockID: pane.id))
@@ -101,21 +113,21 @@ extension WorkspaceManager {
         }
     }
 
-    private func ask(_ prompt: String, current: String = "") -> String? {
-        let alert = NSAlert()
-        alert.messageText = prompt
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 25))
-        field.stringValue = current
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-        let result = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return result.isEmpty ? nil : result
+    private func editName(_ title: String, name: String, button: String = "Rename", in window: WorkspaceWindow,
+                          save: @escaping (String) async throws -> Void) {
+        let workspaceID = window.workspaceID
+        ToolPanels.shared.show(title, size: NSSize(width: 440, height: 170), in: window.host) { close in
+            WorkspaceNameField(name: name, button: button) { newName in
+                close()
+                self.enqueue {
+                    guard self.windows[window.id] === window, window.workspaceID == workspaceID else { return }
+                    try await save(newName)
+                }
+            }
+        }
     }
 
-    private func workspaceAction(_ command: String, in window: WorkspaceWindow) async throws {
+    private func workspaceAction(_ command: String, value: String, in window: WorkspaceWindow) async throws {
         let id = window.workspaceID
         let name = workspaces.first(where: { $0.0 == id })?.1 ?? "Workspace"
         window.host.updateWorkspaces(workspaces, activeID: id)
@@ -123,11 +135,14 @@ extension WorkspaceManager {
         case "workspace-earlier", "workspace-later":
             moveWorkspace(window, by: command == "workspace-earlier" ? -1 : 1)
         case "new-workspace":
-            if let name = ask("New workspace name") { try await newWorkspace(name, in: window) }
+            editName("New Workspace", name: value, button: "Create", in: window) { name in
+                try await self.newWorkspace(name, in: window)
+            }
         case "rename-workspace":
-            guard let new = ask("Workspace name", current: name) else { return }
-            _ = try await client.service("workspace", "UpdateWorkspace", [id, new, "", "", true])
-            try await refreshWorkspaces()
+            editName("Rename Workspace", name: name, in: window) { new in
+                _ = try await self.client.service("workspace", "UpdateWorkspace", [id, new, "", "", true])
+                try await self.refreshWorkspaces()
+            }
         case "delete-workspace":
             let alert = NSAlert()
             alert.messageText = "Delete “" + name + "” and all its tabs?"
@@ -211,8 +226,13 @@ extension WorkspaceManager {
     }
 
     func addBlock(_ meta: [String: Any], in window: WorkspaceWindow, below: Bool = false, job: String? = nil) async throws {
+        try await addBlock(definition: ["meta": meta], in: window, below: below, job: job)
+    }
+
+    func addBlock(definition: ToolData, in window: WorkspaceWindow, below: Bool = false, job: String? = nil, magnified: Bool = false) async throws {
         guard let tab = window.active, let pane = tab.focusedPane else { return }
-        let data: [String: Any] = ["tabid": tab.id, "blockdef": ["meta": meta], "focused": true,
+        ToolPanels.shared.dismiss(in: window)
+        let data: [String: Any] = ["tabid": tab.id, "blockdef": definition, "focused": true, "magnified": magnified,
                                   "targetblockid": pane.id, "targetaction": below ? "splitdown" : "splitright"]
         let ref = try await client.rpc("createblock", data) as? String
         if let job {
@@ -322,7 +342,7 @@ extension WorkspaceManager {
             if let mark = term.retainedCommands().first(where: {
                 ($0.started == time || (stream?.isEmpty == false && $0.streamid == stream)) && $0.text == command
             }) {
-                if focus { term.jump(to: mark.row) }
+                if focus { term.jump(to: mark) }
                 return true
             }
             if !focus || term.screen?.atprompt == true { break }
@@ -398,10 +418,9 @@ extension WorkspaceManager {
         case "electronsystembell": NSSound.beep()
         case "getupdatechannel": return "stable"
         case "notify":
-            let alert = NSAlert()
-            alert.messageText = values["title"] as? String ?? "GenieTerm"
-            alert.informativeText = values["body"] as? String ?? ""
-            if let current { alert.beginSheetModal(for: current, completionHandler: nil) }
+            if let current {
+                workspaceNotice(values["title"] as? String ?? "GenieTerm", values["body"] as? String ?? "", in: current)
+            }
         default: throw Self.failure("Unsupported UI command: " + command)
         }
         return NSNull()

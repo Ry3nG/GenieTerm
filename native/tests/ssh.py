@@ -31,6 +31,11 @@ class Probe(http.server.BaseHTTPRequestHandler):
         content = json.dumps({"summary": "Current directory", "proposals": [
             {"command": "pwd", "explanation": "Show the working directory."}
         ]})
+        if b"command not found: hi" in request and b"127" in request:
+            self.server.fix_received.touch()
+            content = json.dumps({"summary": "zsh could not find a command named hi.", "proposals": [
+                {"command": "printf 'hello\\n'", "explanation": "Print a greeting."}
+            ]})
         self.wfile.write(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
 
     def do_GET(self):
@@ -65,6 +70,7 @@ def run(root, service, public_key):
     home, remote, config = root / "home", root / "r", root / "native/config"
     for location in (home, config, remote / ".genieterm/bin"):
         location.mkdir(parents=True)
+    (home / ".zshrc").write_text("PROMPT='%F{cyan}%~%f  %F{magenta}❯%f '")
     helper = Path(os.environ["GENIETERM_TEST_HELPER"])
     shutil.copy2(helper, remote / ".genieterm/bin/genie")
     identity, host = root / "client", root / "host"
@@ -117,7 +123,7 @@ AllowStreamLocalForwarding yes
                CFFIXED_USER_HOME=str(home), GENIETERM_NATIVE_HOME=str(root / "native"),
                GENIETERM_TEST_SECRETS="1", GENIETERM_TEST_SSH="1",
                GENIETERM_TEST_FILE_CONNECTION=name, GENIETERM_TEST_FILE_DIRECTORY=str(remote),
-               GENIETERM_TEST_PORT=str(service))
+               GENIETERM_TEST_FIX_ACK=str(root / "fix-received"), GENIETERM_TEST_PORT=str(service))
     env.pop("SSH_AUTH_SOCK", None)
     sockets = set()
     def remember_sockets():
@@ -160,6 +166,7 @@ if __name__ == "__main__":
         sys.exit("Set GENIETERM_TEST_HELPER and supply the integration executable.")
     with tempfile.TemporaryDirectory(prefix="gt-", dir="/private/tmp") as root:
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Probe) as httpd:
+            httpd.fix_received = Path(root) / "fix-received"
             threading.Thread(target=httpd.serve_forever, daemon=True).start()
             try:
                 # sshd requires every parent of this public file to have owner-only write access.

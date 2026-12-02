@@ -1,0 +1,111 @@
+// Copyright 2026, GenieTerm. Apache-2.0.
+import AppKit
+import SwiftUI
+
+@MainActor
+func testToolNavigation(_ manager: WorkspaceManager, window: WorkspaceWindow, terminal: TerminalView) async throws {
+    let panels = ToolPanels.shared
+    let width = window.frame.width
+    let start = NSApp.windows.filter { $0.isVisible && $0.canBecomeKey }.count
+    func assertInline(_ title: String) throws {
+        guard let surface = panels.surface(in: window), surface.current?.title == title,
+              surface.current?.bodyView.window === window, !surface.isHidden, window.attachedSheet == nil,
+              window.host.bounds.contains(surface.panelFrame),
+              NSApp.windows.filter({ $0.isVisible && $0.canBecomeKey }).count <= start else {
+            throw WaveError("Expected \(title) inside the original workspace at width \(width).")
+        }
+    }
+    func capture(_ name: String) throws {
+        guard let path = ProcessInfo.processInfo.environment["GENIETERM_NATIVE_SCREENSHOTS"] else { return }
+        let host = window.host
+        host.layoutSubtreeIfNeeded()
+        guard let image = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+        host.cacheDisplay(in: host.bounds, to: image)
+        try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + "/" + name + ".png"))
+    }
+    func escape() throws {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                          context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                          isARepeat: false, keyCode: 53) else { throw WaveError("No Escape event") }
+        NSApp.sendEvent(event)
+    }
+    terminal.send("hi\r")
+    for _ in 0..<250 {
+        if terminal.screen?.latest?.exitcode == 127 && terminal.screen?.atprompt == true { break }
+        try await Task.sleep(nanoseconds: 20_000_000)
+    }
+    guard let failed = terminal.screen?.latest, failed.text == "hi" && failed.exitcode == 127,
+          !panels.isPresented(in: window) else { throw WaveError("A command error should stay in the terminal") }
+    try capture("terminal")
+    let block = window.active!.focusedPane!.id
+    let fullSize = terminal.frame.size
+    terminal.commandAction("fix")
+    if let confirmation = ProcessInfo.processInfo.environment["GENIETERM_TEST_FIX_ACK"] {
+        for _ in 0..<250 {
+            if FileManager.default.fileExists(atPath: confirmation) { break }
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
+        guard FileManager.default.fileExists(atPath: confirmation) else {
+            throw WaveError("The local AI fixture did not receive the failed command and its output.")
+        }
+    }
+    try await Task.sleep(nanoseconds: 350_000_000)
+    try assertInline("Command AI")
+    if fullSize.width >= 365 && fullSize.height >= 450 {
+        guard terminal.frame.width == fullSize.width, terminal.frame.height < fullSize.height,
+              panels.surface(in: window)!.panelFrame.maxY <= window.host.convert(terminal.bounds, from:terminal).minY + 1 else {
+            throw WaveError("Fix must leave room for the original shell.")
+        }
+    }
+    try capture("fix")
+    // Exercise the live Shortcut → preview RPC → page → back path. A hidden
+    // page must never issue a second request or run the proposed command.
+    let composer = panels.surface(in:window)!.current
+    if let event = NSEvent.keyEvent(with:.keyDown, location:.zero, modifierFlags:[.command,.shift],
+                                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
+                                    context:nil,characters:"I",charactersIgnoringModifiers:"I",isARepeat:false,keyCode:34) {
+        _ = window.performKeyEquivalent(with:event)
+    }
+    for _ in 0..<100 {
+        if panels.surface(in:window)?.current?.title == "AI Context" { break }
+        try await Task.sleep(nanoseconds:20_000_000)
+    }
+    try assertInline("AI Context")
+    try escape()
+    guard panels.surface(in:window)?.current === composer, terminal.screen?.latest?.exitcode == 127 else {
+        throw WaveError("Review discarded the command or ran the proposal.")
+    }
+    try await manager.perform("settings", in: window)
+    try await Task.sleep(nanoseconds: 200_000_000)
+    try assertInline("Settings")
+    try capture("settings")
+    try escape()
+    try assertInline("Command AI")
+    try escape()
+    guard !panels.isPresented(in: window), window.firstResponder === terminal,
+          terminal.frame.size == fullSize, window.active?.focusedPane?.id == block else { throw WaveError("Escape did not restore terminal focus.") }
+    for (route,title) in [("history","Command History"),("ssh","SSH Connections"),("inspector","Command Output"), ("search","Find in Terminal")] {
+        try await manager.perform(route, in: window)
+        try await Task.sleep(nanoseconds: 220_000_000)
+        try assertInline(title)
+        try capture(route)
+        manager.dispatch("close-block", in: window)
+        guard !panels.isPresented(in: window), window.firstResponder === terminal else {
+            throw WaveError("Command-W did not close the tool first.")
+        }
+    }
+    // Ignore an old async callback after replacement. Closing and reopening must
+    // not retain a previous surface or its NSEvent monitor.
+    for _ in 0..<12 {
+        var stale: (() -> Void)?
+        panels.show("Search", in: terminal) { close in stale = close; return Text("old") }
+        let old = panels.surface(in: window)
+        panels.show("Search", in: terminal) { _ in Text("new") }
+        stale?()
+        guard panels.surface(in: window)?.depth == 1 else { throw WaveError("Stale tool dismissed new page.") }
+        try escape()
+        if old?.window != nil || window.firstResponder !== terminal { throw WaveError("Tool did not detach.") }
+    }
+    print("Inline Fix, Settings, History, SSH, Command Output, keyboard dismissal and focus passed.")
+}

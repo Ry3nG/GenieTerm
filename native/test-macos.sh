@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 target="$PWD/native/target"
 export CARGO_TARGET_DIR="$target"
-export GENIETERM_TEST_HELPER="$target/GenieTerm Native.app/Contents/Helpers/genie"
+export GENIETERM_TEST_HELPER="$target/GenieTerm Preview.app/Contents/Helpers/genie"
 cargo=${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}
 "$cargo" test --locked --manifest-path native/Cargo.toml -- --include-ignored
 sources=()
@@ -18,6 +18,6 @@ xcrun swiftc -Onone -whole-module-optimization -target "$(uname -m)-apple-macosx
     "$target/release/libgenieterm_native.a" -framework AppKit -framework CoreText \
     -framework Security -o "$target/window-test"
 "$target/window-test" "$GENIETERM_TEST_HELPER"
-export GENIETERM_NATIVE_SERVER="$target/GenieTerm Native.app/Contents/Helpers/wavesrv"
-export GENIETERM_NATIVE_APP_PATH="$target/GenieTerm Native.app/Contents/Resources"
+export GENIETERM_NATIVE_SERVER="$target/GenieTerm Preview.app/Contents/Helpers/wavesrv"
+export GENIETERM_NATIVE_APP_PATH="$target/GenieTerm Preview.app/Contents/Resources"
 python3 native/tests/ssh.py "$target/window-test" --workspace

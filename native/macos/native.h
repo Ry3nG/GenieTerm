@@ -25,6 +25,7 @@ void gt_scroll(void *terminal, int32_t delta);
 void gt_jump_command(void *terminal, int32_t direction);
 char *gt_snapshot(void *terminal);
 char *gt_search(void *terminal, const char *query, int32_t start, int32_t end);
+char *gt_find(void *terminal, const char *query, int32_t row, int32_t col, bool backwards);
 char *gt_text_range(void *terminal, int32_t start_col, int32_t start_row,
                     int32_t end_col, int32_t end_row);
 void gt_free_string(char *string);

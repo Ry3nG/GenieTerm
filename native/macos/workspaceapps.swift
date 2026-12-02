@@ -92,6 +92,14 @@ extension BlockPane {
             remaining = split.remainder
         }
         if body.superview == nil { addSubview(body); terminal?.resumeDisplay() }
+        commandDockHeight = 0
+        if let window, let nav = ToolPanels.shared.surface(in: window) {
+            commandDockHeight = nav.dockHeight(for: body, size: remaining.size)
+            if commandDockHeight > 0 {
+                remaining = remaining.divided(atDistance: commandDockHeight, from: .minYEdge).remainder
+            }
+            nav.needsLayout = true
+        }
         body.frame = remaining
     }
 

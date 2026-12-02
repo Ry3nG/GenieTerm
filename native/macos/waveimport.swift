@@ -2,14 +2,15 @@
 
 import AppKit
 import SQLite3
+import SwiftUI
 
 enum WaveImport {
     @MainActor
-    static func offer(to client: WaveClient) async throws {
+    static func welcome(for client: WaveClient) -> ProfileWelcome? {
         let env = ProcessInfo.processInfo.environment
         let fm = FileManager.default
         let destination = client.dataDirectory.deletingLastPathComponent()
-        guard env["GENIETERM_NATIVE_HOME"] == nil, !fm.fileExists(atPath: destination.path) else { return }
+        guard env["GENIETERM_NATIVE_HOME"] == nil, !fm.fileExists(atPath: destination.path) else { return nil }
         let home = fm.homeDirectoryForCurrentUser
         func directory(_ key: String) -> URL? {
             guard let value = env[key], value.hasPrefix("/") else { return nil }
@@ -28,20 +29,8 @@ enum WaveImport {
                 ?? directory("XDG_CONFIG_HOME")?.appendingPathComponent("genieterm")
                 ?? home.appendingPathComponent(".config/genieterm")
         }
-        guard fm.fileExists(atPath: data.appendingPathComponent("db/waveterm.db").path) else { return }
-        let dialog = NSAlert()
-        dialog.messageText = "Import your GenieTerm workspaces?"
-        dialog.informativeText = """
-            Quit GenieTerm before importing. GenieTerm Native can copy your layouts, saved output, command history, settings, themes and connection profiles from \(data.path). Shells start new sessions. Command blocks wait for Reconnect. Enter any stored passwords and API keys again.
-            """
-        dialog.addButton(withTitle: "Start Fresh")
-        dialog.addButton(withTitle: "Import")
-        dialog.addButton(withTitle: "Cancel")
-        switch dialog.runModal() {
-        case .alertFirstButtonReturn: return
-        case .alertSecondButtonReturn: try await transfer(data: data, config: config, to: destination)
-        default: throw CancellationError()
-        }
+        guard fm.fileExists(atPath: data.appendingPathComponent("db/waveterm.db").path) else { return nil }
+        return ProfileWelcome(data: data, config: config, destination: destination)
     }
 
     @MainActor
@@ -53,6 +42,7 @@ enum WaveImport {
         defer { close(lock) }
         guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw WaveError("Quit GenieTerm before importing its profile.") }
 
+        try Task.checkCancellation()
         let parent = destination.deletingLastPathComponent()
         let stage = parent.appendingPathComponent(".gt-" + UUID().uuidString.prefix(10))
         try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -63,9 +53,11 @@ enum WaveImport {
         try await seed.start()
         seed.stop()
         let root = stage.appendingPathComponent("profile")
-        try await Task.detached(priority: .userInitiated) {
+        try Task.checkCancellation()
+        let copy = Task.detached(priority: .userInitiated) {
             try prepare(stage: stage, data: data, config: config, root: root)
-        }.value
+        }
+        try await withTaskCancellationHandler(operation: { try await copy.value }, onCancel: { copy.cancel() })
         try Task.checkCancellation()
         guard renamex_np(root.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
             throw WaveError("Could not install the imported profile. \(String(cString: strerror(errno)))")
@@ -73,6 +65,7 @@ enum WaveImport {
     }
 
     private static func copyFile(from source: URL, to target: URL) throws {
+        try Task.checkCancellation()
         let file = source.resolvingSymlinksInPath()
         guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw WaveError("Expected a regular file for \(file.lastPathComponent).")
@@ -147,6 +140,7 @@ enum WaveImport {
         guard sqlite3_open_v2(target.appendingPathComponent("waveterm.db").path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
             throw WaveError("Cannot open the staged workspace database.")
         }
+        sqlite3_progress_handler(db, 10_000, { _ in Task.isCancelled ? 1 : 0 }, nil)
         func run(_ sql: String) throws {
             guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
                 throw WaveError("Cannot import the GenieTerm database. " + String(cString: sqlite3_errmsg(db)))
@@ -199,5 +193,130 @@ enum WaveImport {
                 ON f.zoneid = p.zoneid AND f.name = p.name WHERE p.name = 'term';
             COMMIT;
             """)
+    }
+}
+
+// Keep the welcome page until a workspace replaces it. No profile or backend
+// is opened while waiting, and a failed copy always returns to this choice.
+@MainActor
+final class ProfileWelcome: NSObject, ObservableObject, NSWindowDelegate {
+    let data: URL
+    private let config: URL
+    private let destination: URL
+    private var window: NSWindow?
+    private var cancel: (() -> Void)?
+    private var reply: CheckedContinuation<Bool, Never>?
+    @Published private(set) var progress: String?
+    @Published private(set) var error = ""
+
+    init(data: URL, config: URL, destination: URL) {
+        self.data = data
+        self.config = config
+        self.destination = destination
+    }
+
+    func show(cancel: @escaping () -> Void) {
+        self.cancel = cancel
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 584, height: 402),
+                              styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        self.window = window
+        window.isReleasedWhenClosed = false
+        window.title = "GenieTerm Preview"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.backgroundColor = Chrome.panel
+        window.delegate = self
+        window.contentView = NSHostingView(rootView: WelcomeView(page: self))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func quit() { cancel?() }
+    func windowWillClose(_ notification: Notification) { quit() }
+
+    func close() {
+        window?.delegate = nil
+        window?.close()
+        window = nil
+    }
+
+    func select(copy: Bool) {
+        guard let reply else { return }
+        self.reply = nil
+        reply.resume(returning: copy)
+    }
+
+    func decide() async throws {
+        while true {
+            try Task.checkCancellation()
+            let copy = await withTaskCancellationHandler {
+                await withCheckedContinuation { (choice: CheckedContinuation<Bool, Never>) in
+                    if Task.isCancelled { choice.resume(returning: false) }
+                    else { reply = choice }
+                }
+            } onCancel: {
+                Task { @MainActor in self.select(copy: false) }
+            }
+            try Task.checkCancellation()
+            if copy {
+                progress = "Importing a copy…"
+                do { try await WaveImport.transfer(data: data, config: config, to: destination) }
+                catch {
+                    try Task.checkCancellation()
+                    self.error = error.localizedDescription
+                    progress = nil
+                    continue
+                }
+            }
+            progress = "Opening your workspace…"
+            return
+        }
+    }
+}
+
+@MainActor
+private struct WelcomeView: View {
+    @ObservedObject var page: ProfileWelcome
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 62, height: 62).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Welcome to GenieTerm Preview").font(.system(size: 22, weight: .semibold))
+                    Text("Preview uses a separate profile. Your original stays unchanged.")
+                        .foregroundColor(Color(nsColor: Chrome.secondary))
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Existing GenieTerm profile", systemImage: "rectangle.stack").font(.headline)
+                Text((page.data.path as NSString).abbreviatingWithTildeInPath)
+                    .font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle).help(page.data.path)
+                Divider()
+                Text("Quit GenieTerm to copy layouts, terminal output, command history, settings, themes and connection profiles.")
+                Text("Shells start new sessions. Command blocks wait for Reconnect. You’ll need to enter stored passwords and API keys again.").foregroundStyle(.secondary)
+            }.fixedSize(horizontal: false, vertical: true).padding(16)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: Chrome.raised)))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: Chrome.line)))
+            Spacer(minLength: 0)
+            if let progress = page.progress {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text(progress) }
+            } else if !page.error.isEmpty {
+                Text(page.error).lineLimit(2).foregroundColor(.orange).textSelection(.enabled).help(page.error)
+            }
+            HStack(spacing: 10) {
+                Button("Quit", action: page.quit).keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(page.error.isEmpty ? "Import a Copy" : "Retry Import") { page.select(copy: true) }
+                    .disabled(page.progress != nil)
+                Button("Start Fresh") { page.select(copy: false) }.keyboardShortcut(.defaultAction)
+                    .disabled(page.progress != nil)
+            }
+        }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: Chrome.panel)).foregroundColor(Color(nsColor: Chrome.text))
+            .tint(Color(nsColor: Chrome.accent))
     }
 }

@@ -1,6 +1,7 @@
 // Copyright 2026, GenieTerm. Apache-2.0.
 
 import AppKit
+import SwiftUI
 
 @MainActor
 protocol NativeBlockLifecycle: AnyObject {
@@ -30,6 +31,7 @@ final class BlockPane: NSView {
     var object: [String: Any]
     let body: NSView
     var apps: [AppSlot: EmbeddedApp] = [:]
+    var commandDockHeight: CGFloat = 0
     var lifecycle: NativeBlockLifecycle? { body as? NativeBlockLifecycle }
     var terminal: TerminalView? { body as? TerminalView }
     var meta: [String: Any] { object["meta"] as? [String: Any] ?? [:] }
@@ -110,29 +112,27 @@ final class BlockPane: NSView {
     private func run(_ action: String) {
         guard let host = (window as? WorkspaceWindow)?.host else { return }
         host.action?("focus-pane", id)
-        focus()
+        if let window, !ToolPanels.shared.isPresented(in: window) { focus() }
         host.action?(action, id)
     }
     private func showActions() {
-        let menu = NSMenu()
-        var commands = [("Split Right", "split-right"), ("Split Down", "split-down")]
-        if bordered || (window as? WorkspaceWindow)?.active?.layout.zoomedID != nil {
-            commands.append(("Toggle Zoom", "zoom"))
+        guard let window = window as? WorkspaceWindow, let tab = window.active else { return }
+        window.host.action?("focus-pane", id)
+        var rows = WorkspaceChoice.split
+        if bordered || tab.layout.zoomedID != nil {
+            rows.append(.init(group: "Layout", title: tab.layout.zoomedID == nil ? "Zoom Block" : "Restore Layout",
+                              symbol: zoom.symbol, command: "zoom", shortcut: "⌘M"))
         }
         if terminal != nil {
-            commands += [("Reconnect", "reconnect"), ("Search…", "search"), ("Command History", "history"),
-                         ("Multi-input", "multi-input"), ("Files", "files"), ("Host", "host")]
+            rows += [.files, .host, .ssh, .history,
+                     .init(group: "Terminal", title: "Reconnect", symbol: "arrow.clockwise", command: "reconnect"),
+                     .init(group: "Terminal", title: "Find in Terminal", symbol: "magnifyingglass", command: "search", shortcut: "⌘F"),
+                     .init(group: "Terminal", title: "Multi-input", symbol: "keyboard", command: "multi-input", current: tab.multiInput)]
         }
-        commands.append(("Close Block", "close-block"))
-        for (label, action) in commands {
-            let item = menu.addItem(withTitle: label, action: #selector(chooseAction(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = action
+        rows.append(.init(group: "Block", title: "Close Block", symbol: "xmark", command: "close-block", shortcut: "⌘W"))
+        ToolPanels.shared.show("Block Actions", size: NSSize(width: 502, height: 485), in: self) { close in
+            WorkspaceBrowser(entries: rows, close: close) { [weak self] command, _ in self?.run(command) }
         }
-        more.show(menu)
-    }
-    @objc private func chooseAction(_ item: NSMenuItem) {
-        if let action = item.representedObject as? String { run(action) }
     }
 
     override func layout() {
@@ -311,7 +311,7 @@ final class WorkspaceWindow: NSWindow {
         host = WorkspaceHost(frame: area)
         super.init(contentRect: area, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                    backing: .buffered, defer: false)
-        title = "GenieTerm Native"
+        title = "GenieTerm Preview"
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
         backgroundColor = Chrome.canvas
@@ -331,7 +331,8 @@ final class WorkspaceWindow: NSWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown || event.type == .rightMouseDown, let tab = active {
+        if event.type == .leftMouseDown || event.type == .rightMouseDown,
+           !ToolPanels.shared.isPresented(in: self), let tab = active {
             for pane in tab.panes.values where pane.window === self &&
                 pane.bounds.contains(pane.convert(event.locationInWindow, from: nil)) {
                 if pane.id != tab.focusedPane?.id { host.action?("focus-pane", pane.id) }
@@ -348,7 +349,12 @@ final class WorkspaceWindow: NSWindow {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.control, .command, .shift, .option])
-        if flags == [.control, .shift] {
+        if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "i",
+           let review = ToolPanels.shared.surface(in: self)?.current?.reviewContext {
+            review()
+            return true
+        }
+        if flags == [.control, .shift], !ToolPanels.shared.isPresented(in: self) {
             let actions: [UInt16: String] = [4: "focus-left", 38: "focus-down", 40: "focus-up", 37: "focus-right", 34: "multi-input"]
             if let action = actions[event.keyCode] { host.action?(action, ""); return true }
             let digits: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
@@ -366,7 +372,12 @@ final class WorkspaceHost: NSView {
     var action: ((String, String) -> Void)?
     var reorder: ((String, String) -> Void)?
     private let workspaces = WorkspaceButton("square.stack.3d.up.fill", "Workspace")
-    private let workspaceMenu = NSMenu()
+    private var workspaceEntries: [(String, String)] = []
+    private var workspaceID = ""
+    private(set) var widgets: [WorkspaceWidget] = []
+    private var rail: NSView?
+    private var hideSidebar = false
+    var widgetsVisible = false { didSet { if widgetsVisible != oldValue { updateRail() } } }
     private let tabs = NSScrollView()
     private let document = TabDocument()
     private var buttons = [TabButton]()
@@ -383,9 +394,17 @@ final class WorkspaceHost: NSView {
     var hidesBar = false { didSet { if hidesBar != oldValue { needsLayout = true } } }
     private var fullScreen: Bool { window?.styleMask.contains(.fullScreen) == true }
     private var topHeight: CGFloat { hidesBar ? (fullScreen ? 6 : 32) : 36 }
+    var toolFrame: NSRect {
+        var frame = paneFrame
+        if frame.width < 380 {
+            frame.origin.x = 6
+            frame.size.width = max(0, bounds.width - 12)
+        }
+        return frame
+    }
     var paneFrame: NSRect {
         let left: CGFloat = !hidesBar && sidebar ? min(206, max(134, floor(bounds.width / 4))) : 6
-        return NSRect(x: left, y: 6, width: max(0, bounds.width - left - 6), height: max(0, bounds.height - topHeight - 6))
+        return NSRect(x: left, y: 6, width: max(0, bounds.width - left - (rail == nil ? 6 : 60)), height: max(0, bounds.height - topHeight - 6))
     }
 
     static func setIcon(_ settings: ToolData) {
@@ -402,7 +421,9 @@ final class WorkspaceHost: NSView {
         hidesBar = settings["app:hidetabbar"] as? Bool == true
         gap = CGFloat(max(0, min(32, settings["window:tilegapsize"] as? Int ?? 6)))
         (shown as? PaneSplit)?.setGap(gap)
-        sidebar = settings["app:tabbar"] as? String == "left"
+        hideSidebar = settings["app:hidesidebar"] as? Bool == true
+        sidebar = !hideSidebar && settings["app:tabbar"] as? String == "left"
+        if (rail != nil) != (widgetsVisible && !hideSidebar) { updateRail() }
         reveal = true
         needsLayout = true
     }
@@ -418,9 +439,7 @@ final class WorkspaceHost: NSView {
         tools.invoke = { [weak self] in self?.showTools() }
         allTabs.invoke = { [weak self] in self?.showTabs() }
         allTabs.symbolSize = 10
-        workspaces.invoke = { [weak self] in
-            if let self { self.workspaces.show(self.workspaceMenu) }
-        }
+        workspaces.invoke = { [weak self] in self?.showWorkspaces() }
         for (symbol, label, command) in [
             ("gearshape", "Settings (⌘,)", "settings"), ("magnifyingglass", "Command Palette (⇧⌘P)", "palette"),
             ("clock.arrow.circlepath", "Command History", "history"), ("folder", "Files", "files"),
@@ -444,7 +463,11 @@ final class WorkspaceHost: NSView {
         super.layout()
         let area = paneFrame
         if shown?.frame != area { shown?.frame = area }
-        for view in subviews where view !== shown { view.isHidden = hidesBar }
+        rail?.frame = NSRect(x: area.maxX + 4, y: area.minY, width: 52, height: area.height)
+        for view in subviews {
+            if view is ToolSurface { view.needsLayout = true }
+            else if view !== shown && view !== rail { view.isHidden = hidesBar }
+        }
         guard !hidesBar else { return }
 
         let y = bounds.height - 31.5
@@ -492,52 +515,77 @@ final class WorkspaceHost: NSView {
         }
     }
 
-    private func item(_ menu: NSMenu, _ label: String, _ command: String, _ value: String = "", active: Bool = false) {
-        let item = menu.addItem(withTitle: label, action: #selector(menuAction(_:)), keyEquivalent: "")
-        item.target = self
-        item.identifier = NSUserInterfaceItemIdentifier(command)
-        item.representedObject = value
-        item.state = active ? .on : .off
-    }
-    @objc private func menuAction(_ item: NSMenuItem) {
-        if let command = item.identifier?.rawValue { action?(command, item.representedObject as? String ?? "") }
+    func updateWorkspaces(_ entries: [(String, String)], activeID: String) {
+        workspaceEntries = entries
+        workspaceID = activeID
+        let name = entries.first(where: { $0.0 == activeID })?.1 ?? "Workspace"
+        workspaces.name = name
+        workspaces.describe("Workspace · " + name)
+        workspaces.needsDisplay = true
+        needsLayout = true
     }
 
-    func updateWorkspaces(_ entries: [(String, String)], activeID: String) {
-        workspaceMenu.removeAllItems()
-        for (id, name) in entries {
-            item(workspaceMenu, name, "workspace", id, active: id == activeID)
-            if id == activeID {
-                workspaces.name = name
-                workspaces.describe("Workspace · " + name)
-                workspaces.needsDisplay = true
+    private func browse(_ title: String, _ entries: [WorkspaceChoice], create: String? = nil, prompt: String = "Find an action") {
+        ToolPanels.shared.show(title, size: NSSize(width: 566, height: 500), in: self) { close in
+            WorkspaceBrowser(entries: entries, placeholder: prompt, create: create, close: close) { [weak self] command, id in
+                self?.action?(command, id)
             }
         }
-        workspaceMenu.addItem(.separator())
-        for (label, command) in [("New Workspace…", "new-workspace"), ("Rename…", "rename-workspace"),
-                                 ("Move Earlier", "workspace-earlier"), ("Move Later", "workspace-later"),
-                                 ("Delete Workspace…", "delete-workspace")] {
-            item(workspaceMenu, label, command)
+    }
+
+    func showWorkspaces() {
+        var rows = workspaceEntries.map { id, name in
+            WorkspaceChoice(group: "Saved Workspaces", title: name, symbol: "square.stack.3d.up",
+                            command: "workspace", value: id, current: workspaceID == id)
+        }
+        let group = "Current Workspace"
+        rows.append(.init(group: group, title: "Rename Workspace", symbol: "pencil", command: "rename-workspace"))
+        if let index = workspaceEntries.firstIndex(where: { $0.0 == workspaceID }) {
+            if index > 0 { rows.append(.init(group: group, title: "Move Earlier", symbol: "arrow.up", command: "workspace-earlier")) }
+            if index + 1 < workspaceEntries.count {
+                rows.append(.init(group: group, title: "Move Later", symbol: "arrow.down", command: "workspace-later"))
+            }
+        }
+        rows.append(.init(group: group, title: "Delete Workspace…", symbol: "trash", command: "delete-workspace"))
+        browse("Workspaces", rows, create: "new-workspace", prompt: "Find a workspace or action")
+    }
+
+    func configureWidgets(_ config: ToolData, workspaceID: String) {
+        widgets = WorkspaceWidget.list(config, workspaceID: workspaceID)
+        updateRail()
+    }
+
+    private func updateRail() {
+        rail?.removeFromSuperview()
+        rail = nil
+        if widgetsVisible && !hideSidebar {
+            let controls = NSHostingView(rootView: WidgetRail(widgets: widgets) { [weak self] in self?.action?($0, $1) })
+            if #available(macOS 13, *) { controls.sizingOptions = [] }
+            controls.setAccessibilityLabel("Widgets")
+            addSubview(controls, positioned: .below, relativeTo: nil)
+            rail = controls
         }
         needsLayout = true
     }
 
     private func showTools() {
-        let menu = NSMenu()
-        for (label, command) in [("New Terminal", "terminal"), ("Split Right", "split-right"), ("Split Down", "split-down"),
-                                 ("Files", "files"), ("Editor", "editor"), ("Browser", "browser"), ("Host", "host"),
-                                 ("Connect to SSH…", "ssh"), ("AI", "ai"), ("History", "history"), ("Sessions", "sessions"),
-                                 ("Command Palette…", "palette"), ("Settings…", "settings"), ("Quick Start", "help")] {
-            if ["files", "ssh", "palette"].contains(command) { menu.addItem(.separator()) }
-            item(menu, label, command)
+        var rows = WorkspaceChoice.tools
+        if !hideSidebar {
+            rows.append(.init(group: "Widgets", title: "Show Widgets Bar", symbol: "sidebar.right",
+                              command: "toggle-widgets", current: widgetsVisible))
         }
-        tools.show(menu)
+        rows += widgets.filter { !$0.isStandardAction }.map {
+            WorkspaceChoice(group: "Widgets", title: $0.name, symbol: $0.symbol, command: "widget", value: $0.id)
+        }
+        browse("Tools", rows)
     }
 
-    private func showTabs() {
-        let menu = NSMenu()
-        for button in buttons { item(menu, button.name, "tab", button.id, active: selected == button.id) }
-        allTabs.show(menu)
+    func showTabs() {
+        var rows = buttons.map {
+            WorkspaceChoice(group: "Tabs", title: $0.name, symbol: $0.symbol, command: "tab", value: $0.id, current: selected == $0.id)
+        }
+        rows.append(.init(group: "Current Tab", title: "Rename Tab", symbol: "pencil", command: "rename-tab"))
+        browse("All Tabs", rows, create: "new-tab", prompt: "Find a tab")
     }
 
     func updateTabs(ids: [String], titles: [String], selected: String, symbols: [String] = []) {
@@ -570,13 +618,13 @@ final class WorkspaceHost: NSView {
             }
             if shown?.superview === self { shown?.removeFromSuperview() }
             shown = tab.view
-            if let shown { addSubview(shown) }
+            if let shown { addSubview(shown, positioned: .below, relativeTo: nil) }
         }
         needsLayout = true
         (shown as? PaneSplit)?.setGap(gap)
         layoutSubtreeIfNeeded()
         for pane in tab.panes.values where pane.window === window { pane.terminal?.resumeDisplay() }
-        tab.focusedPane?.focus()
+        if let window, !ToolPanels.shared.isPresented(in: window) { tab.focusedPane?.focus() }
     }
 
 }

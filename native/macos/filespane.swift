@@ -2,6 +2,7 @@
 
 import AppKit
 import QuickLookUI
+import SwiftUI
 
 private let fileDragType = NSPasteboard.PasteboardType("dev.ry3ng.genieterm.file")
 
@@ -100,6 +101,9 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     private var transferTarget: FileLocation?
     private var total = 0
     private var skipped = 0
+    enum TransferChoice { case keepBoth, skip, cancel, replace }
+    private var decision: CheckedContinuation<TransferChoice, Never>?
+    private(set) var conflictID: UUID?
     private var progressID: UUID?
     private let progress = NSProgressIndicator()
     private let transferButton = NSButton(title: "Cancel", target: nil, action: nil)
@@ -762,6 +766,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         super.dispose()
         cancelSearch()
         transfer?.cancel()
+        if let conflictID { resolveConflict(conflictID, .cancel) }
         reading?.cancel()
         advanced?.dispose()
         advanced = nil
@@ -840,7 +845,23 @@ extension NativeFilesView {
     }
 
     @objc private func more() {
-        actionsMenu().popUp(positioning: nil, at: .zero, in: moreButton)
+        let items = selected
+        let source = location
+        let actions = actionsMenu().items
+        let title = items.count > 1 ? "\(items.count) items" : (items.first?.location.display ?? source.display)
+        ToolPanels.shared.show("File Actions", size: NSSize(width: 380, height: CGFloat(min(630, 108 + actions.count * 33))), in: self) { close in
+            FileActionList(title: title, actions: actions) { item in
+                guard let action = item.action, !self.disposed, self.location == source, self.selected == items else {
+                    close()
+                    return
+                }
+                // Keep this page for Back when an action asks for text.
+                let prompts = [#selector(self.newFile), #selector(self.newDirectory), #selector(self.renameSelection),
+                               #selector(self.copyTo)]
+                if !prompts.contains(action) && !(action == #selector(self.jump) && self.advanced == nil) { close() }
+                NSApp.sendAction(action, to: self, from: item)
+            }
+        }
     }
 
     private func find(_ action: NSTextFinder.Action) {
@@ -859,19 +880,24 @@ extension NativeFilesView {
         if let advanced { advanced.action("editor.action.gotoLine"); return }
         guard let editor else { return }
         if let pageIndex {
-            guard let input = ask("Go to page (1–\(pageCount))", value: String(pageIndex + 1), action: "Go") else { return }
-            guard let page = Int64(input), (1...pageCount).contains(page) else { NSSound.beep(); return }
-            loadPage(page - 1)
-        } else {
-            guard let input = ask("Go to line", value: "", action: "Go") else { return }
-            guard let line = Int(input), let start = FileText.lineStart(line, in: editor.string as NSString) else {
-                message("Enter a line number in this document.", error: true)
-                return
+            ask("Go to Page", value: String(pageIndex + 1), placeholder: "1–\(pageCount)", action: "Go") { input, close in
+                guard let page = Int64(input), (1...self.pageCount).contains(page) else {
+                    throw FileProblem("Enter a page between 1 and \(self.pageCount).")
+                }
+                close()
+                self.loadPage(page - 1)
             }
-            let range = NSRange(location: start, length: 0)
-            window?.makeFirstResponder(editor)
-            editor.setSelectedRange(range)
-            editor.scrollRangeToVisible(range)
+        } else {
+            ask("Go to Line", placeholder: "Line number", action: "Go") { input, close in
+                guard self.editor === editor, let line = Int(input), let start = FileText.lineStart(line, in: editor.string as NSString) else {
+                    throw FileProblem("Enter a line number in this document.")
+                }
+                close()
+                let range = NSRange(location: start, length: 0)
+                self.window?.makeFirstResponder(editor)
+                editor.setSelectedRange(range)
+                editor.scrollRangeToVisible(range)
+            }
         }
     }
     @objc func openSelection() {
@@ -894,16 +920,15 @@ extension NativeFilesView {
         if panel.runModal() == .OK, let url = panel.url { navigate(FileLocation(url.path)) }
     }
 
-    private func ask(_ title: String, value: String, action: String) -> String? {
-        let alert = NSAlert()
-        alert.messageText = title
-        let text = NSTextField(string: value)
-        text.frame = NSRect(x: 0, y: 0, width: 350, height: 26)
-        alert.accessoryView = text
-        alert.addButton(withTitle: action)
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = text
-        return alert.runModal() == .alertFirstButtonReturn ? text.stringValue : nil
+    private func ask(_ title: String, value: String = "", placeholder: String = "Name", action: String,
+                     submit: @escaping (String, () -> Void) throws -> Void) {
+        let source = location
+        ToolPanels.shared.show(title, size: NSSize(width: 440, height: 212), in: self) { close in
+            FilePrompt(value: value, path: source.display, placeholder: placeholder, action: action, close: close) { input in
+                guard !self.disposed, self.location == source else { throw FileProblem("The file pane has changed.") }
+                try submit(input, close)
+            }
+        }
     }
 
     private func changeFolder(_ change: @escaping () async throws -> FileLocation?) {
@@ -925,20 +950,26 @@ extension NativeFilesView {
     @objc private func newDirectory() { create(directory: true) }
     @objc private func newFile() { create(directory: false) }
     private func create(directory: Bool) {
-        guard let name = ask(directory ? "New folder" : "New file", value: "", action: "Create") else { return }
-        changeFolder {
+        ask(directory ? "New Folder" : "New File", action: "Create") { name, close in
             let file = try self.location.child(name)
-            try await self.store.create(file, directory: directory)
-            return directory ? nil : file
+            close()
+            self.changeFolder {
+                try await self.store.create(file, directory: directory)
+                return directory ? nil : file
+            }
         }
     }
 
     @objc private func renameSelection() {
-        guard selected.count == 1, let source = selected.first?.location,
-              let name = ask("Rename “\(source.name)”", value: source.name, action: "Rename") else { return }
-        changeFolder {
-            try await self.store.rename(source, to: source.parent.child(name))
-            return nil
+        guard selected.count == 1, let source = selected.first?.location else { return }
+        ask("Rename", value: source.name, action: "Rename") { name, close in
+            let destination = try source.parent.child(name)
+            close()
+            guard destination != source else { return }
+            self.changeFolder {
+                try await self.store.rename(source, to: destination)
+                return nil
+            }
         }
     }
 
@@ -1026,9 +1057,13 @@ extension NativeFilesView {
     }
 
     @objc private func copyTo() {
-        guard let input = ask("Destination folder or genie://connection/path", value: folder.display, action: "Copy") else { return }
-        do { enqueue(selected.map(\.location), to: try folder.parse(input)) }
-        catch { message(error.localizedDescription, error: true) }
+        let sources = selected.map(\.location)
+        let origin = folder
+        ask("Copy to Folder", value: origin.display, placeholder: "Path or genie://host/path", action: "Copy") { input, close in
+            let destination = try origin.parse(input)
+            close()
+            self.enqueue(sources, to: destination)
+        }
     }
 
     func enqueue(_ sources: [FileLocation], to folder: FileLocation) {
@@ -1080,6 +1115,34 @@ extension NativeFilesView {
         }
     }
 
+    private func chooseConflict(_ file: FileLocation, replace: Bool) async -> TransferChoice {
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !disposed, !Task.isCancelled else { continuation.resume(returning: .cancel); return }
+                conflictID = id
+                decision = continuation
+                message("Waiting for your choice")
+                progress.stopAnimation(nil)
+                progress.isHidden = true
+                showNotice(NSHostingView(rootView: FileCollision(file: file, replace: replace) { [weak self] choice in
+                    self?.resolveConflict(id, choice)
+                }))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.resolveConflict(id, .cancel) }
+        }
+    }
+
+    func resolveConflict(_ id: UUID, _ choice: TransferChoice) {
+        guard id == conflictID, let decision else { return }
+        conflictID = nil
+        self.decision = nil
+        showNotice(nil)
+        progress.isHidden = false
+        decision.resume(returning: choice)
+    }
+
     private func runTransfers(to target: FileLocation) async throws {
         try await store.connect(target)
         guard let destination = try await store.stat(target), destination.directory else { throw FileProblem("Choose an existing folder.") }
@@ -1092,25 +1155,18 @@ extension NativeFilesView {
             var existing = try await store.stat(file)
             try Task.checkCancellation()
             if let conflict = existing {
-                let alert = NSAlert()
-                alert.messageText = "“\(file.name)” already exists."
-                alert.informativeText = folder.display
-                alert.addButton(withTitle: "Keep Both")
-                alert.addButton(withTitle: "Skip")
-                alert.addButton(withTitle: "Cancel")
-                if !conflict.directory && !conflict.link && !source.directory && file != location {
-                    alert.addButton(withTitle: "Replace")
-                }
-                switch alert.runModal() {
-                case .alertFirstButtonReturn:
+                let canReplace = !conflict.directory && !conflict.link && !source.directory && file != location
+                let choice = await chooseConflict(file, replace: canReplace)
+                try Task.checkCancellation()
+                switch choice {
+                case .keepBoth:
                     file = try await store.uniqueName(file, directory: source.directory)
                     existing = nil
-                case .alertSecondButtonReturn:
+                case .skip:
                     remaining = remaining.dropFirst()
                     skipped += 1
                     continue
-                case NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + 3):
-                    break
+                case .replace where canReplace: break
                 default: throw CancellationError()
                 }
             }
@@ -1134,5 +1190,105 @@ extension NativeFilesView {
             progressID = nil
             remaining = remaining.dropFirst()
         }
+    }
+}
+
+@MainActor
+private struct FileActionList: View {
+    let title: String
+    let actions: [NSMenuItem]
+    let perform: (NSMenuItem) -> Void
+    @State private var hover: Int?
+
+    // Reuse the right-click menu's availability rules and selectors.
+    private static let icons = [
+        "openSelection": "doc", "openNew": "rectangle.split.2x1", "editSelection": "pencil",
+        "renameSelection": "character.cursor.ibeam", "reveal": "folder", "openExternal": "arrow.up.forward.square",
+        "copySelection": "doc.on.doc", "copyPaths": "link", "copyTo": "folder.badge.plus",
+        "download": "square.and.arrow.down", "removeSelection": "trash", "toggleAdvanced": "chevron.left.forwardslash.chevron.right",
+        "findText": "magnifyingglass", "replaceText": "text.magnifyingglass", "jump": "arrow.right.to.line",
+        "newDirectory": "folder.badge.plus", "newFile": "doc.badge.plus", "pasteSelection": "doc.on.clipboard",
+        "upload": "square.and.arrow.up", "openTerminal": "terminal", "toggleHidden": "eye", "chooseFile": "folder",
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(title)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(actions.indices, id: \.self) { i in
+                        let item = actions[i]
+                        if let action = item.action {
+                            Button { perform(item) } label: {
+                                HStack(spacing: 9) {
+                                    let key = NSStringFromSelector(action)
+                                    Image(systemName: Self.icons[key] ?? "doc")
+                                        .foregroundColor(key == "removeSelection" ? .red : Color(nsColor: Chrome.secondary))
+                                        .frame(width: 16)
+                                    Text(item.title).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }.padding(.horizontal, 9).frame(height: 30)
+                                    .background(RoundedRectangle(cornerRadius: 6)
+                                        .fill(hover == i ? Color(nsColor: Chrome.hover) : .clear))
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(.plain).disabled(!item.isEnabled)
+                                .onHover { if $0 { hover = i } else if hover == i { hover = nil } }
+                        } else if item.isSeparatorItem { Divider().padding(.vertical, 5) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@MainActor
+private struct FilePrompt: View {
+    @State var value: String
+    let path: String
+    let placeholder: String
+    let action: String
+    let close: () -> Void
+    let submit: (String) throws -> Void
+    @State private var error = ""
+    @FocusState private var focus: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(path).font(.callout).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(path)
+            TextField(placeholder, text: $value).textFieldStyle(.roundedBorder).focused($focus)
+                .onChange(of: value) { _ in error = "" }
+            if !error.isEmpty { Text(error).font(.caption).foregroundColor(.orange) }
+            else if action == "Copy" { Text(placeholder).font(.caption).foregroundStyle(.secondary) }
+            Spacer(minLength: 0)
+            HStack {
+                Spacer()
+                Button("Cancel", action: close)
+                Button(action) {
+                    do { try submit(value) }
+                    catch { self.error = error.localizedDescription; focus = true }
+                }.keyboardShortcut(.defaultAction).disabled(value.isEmpty)
+            }
+        }.onAppear { focus = true }
+    }
+}
+
+@MainActor
+private struct FileCollision: View {
+    let file: FileLocation
+    let replace: Bool
+    let choose: (NativeFilesView.TransferChoice) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Name already exists", systemImage: "doc.on.doc").font(.system(size: 12, weight: .medium))
+            Text(file.display).font(.caption).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle).help(file.display)
+            HStack(spacing: 6) {
+                Button("Keep Both") { choose(.keepBoth) }.buttonStyle(.borderedProminent)
+                Button("Skip") { choose(.skip) }
+                if replace { Button("Replace", role: .destructive) { choose(.replace) } }
+            }.controlSize(.small)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
+            .background(Color(nsColor: Chrome.raised))
     }
 }

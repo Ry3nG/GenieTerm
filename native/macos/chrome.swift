@@ -95,7 +95,4 @@ class ChromeButton: NSButton {
         Chrome.symbol(symbol, hovered ? Chrome.text : Chrome.secondary,
                       x: bounds.midX, y: bounds.midY, size: symbolSize)
     }
-    func show(_ menu: NSMenu) {
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: isFlipped ? bounds.height : 0), in: self)
-    }
 }

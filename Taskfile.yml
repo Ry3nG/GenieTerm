@@ -40,7 +40,7 @@ tasks:
         desc: Build and open the native macOS workspace.
         platforms: [darwin]
         deps: [native:build]
-        cmd: open "native/target/GenieTerm Native.app"
+        cmd: open "native/target/GenieTerm Preview.app"
 
     native:test:
         desc: Test the Rust engine and native workspace with isolated local and SSH profiles.

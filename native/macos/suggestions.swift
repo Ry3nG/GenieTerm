@@ -72,6 +72,18 @@ final class CommandRuntime {
 }
 
 @MainActor
+private final class CompletionTable: NSTableView {
+    // The prompt stays first responder even when choosing with the mouse.
+    override var acceptsFirstResponder: Bool { false }
+    override func mouseDown(with event: NSEvent) {
+        let index = row(at:convert(event.locationInWindow, from:nil))
+        guard index >= 0 else { return }
+        selectRowIndexes(IndexSet(integer:index), byExtendingSelection:false)
+        sendAction(action, to:target)
+    }
+}
+
+@MainActor
 final class PromptSuggestions: NSObject, NSTableViewDataSource {
     private weak var terminal: TerminalView?
     private let client: WaveClient
@@ -80,8 +92,9 @@ final class PromptSuggestions: NSObject, NSTableViewDataSource {
     private var work: Task<Void, Never>?
     private var generation = 0
     private var items = [[String: Any]]()
-    private var panel: NSPanel?
+    private var overlay: NSScrollView?
     private var table: NSTableView?
+    private var confirming: Int?
     var enabled = true
     var inlineEnabled = false
     private var submitted: String?
@@ -102,8 +115,8 @@ final class PromptSuggestions: NSObject, NSTableViewDataSource {
             Task { _ = try? await client.rpc("commandaicancel", id) }
         }
         generation += 1
-        if let panel { panel.parent?.removeChildWindow(panel) }
-        panel?.orderOut(nil)
+        overlay?.removeFromSuperview()
+        confirming = nil
         items.removeAll()
     }
 
@@ -171,47 +184,59 @@ final class PromptSuggestions: NSObject, NSTableViewDataSource {
     }
 
     private func show(_ matches: [[String: Any]], manual: Bool) {
-        guard !matches.isEmpty, let terminal, let window = terminal.window, let screen = terminal.screen,
-              let bounds = window.screen?.visibleFrame else { return }
-        if panel == nil {
-            let p = NSPanel(contentRect: .zero, styleMask: [.nonactivatingPanel, .borderless],
-                            backing: .buffered, defer: false)
-            p.appearance = window.appearance
-            p.hasShadow = true
-            p.hidesOnDeactivate = true
+        guard !matches.isEmpty, let terminal, terminal.window != nil, let screen = terminal.screen,
+              screen.offset == 0, !screen.altscreen else { return }
+        let caret = terminal.cellRect(col: screen.cursor.col, row: screen.cursor.row)
+        guard let frame = Self.frame(in: terminal.bounds, caret: caret, count: matches.count) else { return }
+        if overlay == nil {
             let scroll = NSScrollView()
             scroll.hasVerticalScroller = true
-            let grid = NSTableView()
+            scroll.autohidesScrollers = true
+            scroll.wantsLayer = true
+            scroll.layer?.cornerRadius = 7
+            scroll.layer?.masksToBounds = true
+            scroll.layer?.borderWidth = 1
+            let grid = CompletionTable()
             grid.headerView = nil
             grid.rowHeight = 23
+            grid.style = .plain
+            grid.backgroundColor = Chrome.raised
             grid.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("command")))
             grid.dataSource = self
             grid.action = #selector(choose)
             grid.target = self
             scroll.documentView = grid
-            p.contentView = scroll
-            panel = p
+            overlay = scroll
             table = grid
         }
-        guard let panel, let table else { return }
+        guard let overlay, let table else { return }
         items = matches
-        let caret = window.convertToScreen(terminal.convert(terminal.cellRect(col: screen.cursor.col, row: screen.cursor.row), to: nil))
-        let height = CGFloat(min(items.count, 8) * 26)
-        let width = min(470, bounds.width)
-        let x = min(max(caret.minX, bounds.minX), bounds.maxX - width)
-        let y = caret.minY - height < bounds.minY ? caret.maxY : caret.minY - height
-        panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: false)
-        table.tableColumns[0].width = width - 30
+        overlay.layer?.borderColor = Chrome.line.cgColor
+        overlay.frame = frame
+        terminal.addSubview(overlay)
+        table.tableColumns[0].width = frame.width - 18
         table.reloadData()
         table.deselectAll(nil)
         if manual { table.selectRowIndexes([0], byExtendingSelection: false) }
-        window.addChildWindow(panel, ordered: .above)
-        panel.orderFront(nil)
+        table.scrollRowToVisible(0)
+    }
+
+    static func frame(in rect: NSRect, caret: NSRect, count: Int) -> NSRect? {
+        let bounds = rect.insetBy(dx:4,dy:4)
+        let above = caret.minY - bounds.minY, below = bounds.maxY - caret.maxY
+        let wanted = CGFloat(min(count,8) * 26)
+        let height = min(wanted, max(above,below))
+        let width = min(470,bounds.width)
+        guard height >= 25, width >= 100, bounds.intersects(caret) else { return nil }
+        let x = min(max(caret.minX,bounds.minX), bounds.maxX - width)
+        let y = below >= height ? caret.maxY : caret.minY - height
+        return NSRect(x:x,y:y,width:width,height:height)
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
     func tableView(_ tableView: NSTableView, objectValueFor column: NSTableColumn?, row: Int) -> Any? {
         guard items.indices.contains(row) else { return nil }
+        if row == confirming { return "Confirm insert?  " + (items[row]["label"] as? String ?? "") }
         return [items[row]["label"], items[row]["detail"]].compactMap { $0 as? String }.joined(separator: "    ")
     }
 
@@ -223,6 +248,7 @@ final class PromptSuggestions: NSObject, NSTableViewDataSource {
         switch event.keyCode {
         case 53: dismiss(); return true
         case 126, 125:
+            if confirming != nil { confirming = nil; table.reloadData() }
             let step = event.keyCode == 125 ? 1 : -1
             let current = table.selectedRow
             let index = current < 0 ? (step > 0 ? 0 : items.count - 1) : (current + step + items.count) % items.count
@@ -241,14 +267,21 @@ final class PromptSuggestions: NSObject, NSTableViewDataSource {
         guard let row = table?.selectedRow, items.indices.contains(row), let terminal,
               terminal.screen?.atprompt == true else { return }
         let item = items[row]
+        let ai = item["ai"] as? Bool == true
+        let label = item["label"] as? String ?? ""
+        let dangerous = ai ? CommandRuntime.shared.classify(label).level == "danger" : item["dangerous"] as? Bool == true
+        if dangerous && confirming != row {
+            confirming = row
+            table?.reloadData()
+            table?.selectRowIndexes(IndexSet(integer:row), byExtendingSelection:false)
+            return
+        }
         dismiss()
-        if item["ai"] as? Bool == true, let command = item["label"] as? String {
-            if CommandRuntime.shared.classify(command).level == "danger" && !confirmAction("Insert this suggestion?", command) { return }
-            _ = terminal.insertCommand(command)
+        if ai {
+            _ = terminal.insertCommand(label)
             return
         }
         guard let sequence = item["sequence"] as? String else { return }
-        if item["dangerous"] as? Bool == true && !confirmAction("Insert this suggestion?", item["label"] as? String ?? "") { return }
         // The completion helper emits cursor-right and backspace. Filenames can contain newlines.
         let plain = sequence.replacingOccurrences(of: "\u{1b}[C", with: "").replacingOccurrences(of: "\u{7f}", with: "")
         guard !plain.unicodeScalars.contains(where: { $0.value < 32 }) else { return }

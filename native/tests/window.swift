@@ -97,6 +97,32 @@ struct WindowSmoke {
         guard view.view(view, stringForToolTip: 0, point: badge, userData: nil).hasPrefix("Exit 0") else {
             throw fail("The command gutter lost its status.")
         }
+        view.commandAction("copy")
+        guard clipboard.string(forType:.string) == mark.text else { throw fail("Toolbar copied a different command") }
+        view.commandAction("output")
+        guard clipboard.string(forType:.string)?.trimmingCharacters(in: .whitespacesAndNewlines) == "中文" else {
+            throw fail("Toolbar lost the original output or included a prompt")
+        }
+        view.commandAction("select")
+        guard view.selectedText.contains("中文") else { throw fail("Command selection did not reach its output") }
+        guard view.find("中文",direction:1,reset:true), view.selectedText == "中文",
+              view.find("中文",direction:-1), view.selectedText == "中文",
+              !view.find("missing-\(UUID())",direction:1,reset:true), view.selectedText.isEmpty,
+              !view.find("",direction:1) else { throw fail("Find did not highlight the matching cells") }
+        let rect = NSRect(x:0,y:0,width:320,height:180)
+        for y in [10,75,150] {
+            let caret = NSRect(x:298,y:y,width:10,height:20)
+            guard let frame = PromptSuggestions.frame(in:rect,caret:caret,count:12),
+                  rect.contains(frame), !caret.intersects(frame) else { throw fail("Completion covered the prompt") }
+        }
+        let config: ToolData = ["settings":["commandai:engine":"local","commandai:includeoutput":false,"term:commandcomposer":true],
+                                "connections":["private":["term:commandcomposer":false]]]
+        let ai = CommandAIOptions(config,host:"")
+        guard !ai.includeOutput, ai.shouldSubmit(mode:"fix",command:"hi",selection:""),
+              !ai.shouldSubmit(mode:"compose",command:"hi",selection:""),
+              !CommandAIOptions(config,host:"private").shouldSubmit(mode:"explain",command:"hi",selection:"") else {
+            throw fail("Inline AI ignored context or host preferences")
+        }
         view.appearance = NSAppearance(named: .aqua)
         try wait(view.screen?.background == 0xfafafb, "Light terminal surface")
         view.configure(settings: ["term:theme": "custom"], themes: ["custom": ["background": "#242013"]])

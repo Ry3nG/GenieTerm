@@ -54,6 +54,41 @@ fn selection_joins_soft_wraps_and_keeps_hard_breaks_and_offscreen_text() {
 }
 
 #[test]
+fn find_cells_with_wraps_cjk_literals_and_multiple_hits() {
+    let mut term = Engine::new(8, 5);
+    term.feed("A. a. 中文!\r\nAX".as_bytes());
+    assert_eq!(term.find("a.", 0, 0, false), Some([0, 0, 0, 2]));
+    assert_eq!(term.find("A.", 0, 2, false), Some([0, 3, 0, 5]));
+    assert_eq!(term.find("A.", 0, 5, false), Some([0, 0, 0, 2]));
+    assert_eq!(term.find("a.", 0, -1, true), Some([0, 3, 0, 5]));
+    assert_eq!(term.find("中文", 0, 0, false), Some([0, 6, 1, 2]));
+    assert_eq!(term.find(".*", 0, 0, false), None);
+    assert_eq!(term.find("", 0, 0, false), None);
+}
+
+#[test]
+fn output_excludes_multiline_input_and_next_prompt_after_reflow() {
+    let mut term = Engine::new(9, 5);
+    term.feed(b"\x1b]16162;A\x07$ long command\r\n> more input\r\n\x1b]16162;C;{\"cmd64\":\"aGk=\"}\x07failed!\r\n\x1b]16162;D;{\"exitcode\":127}\x07\x1b]16162;A\x07status\r\n$ next");
+    for width in [9, 7, 14] {
+        term.resize(width, 5);
+        let mark = &term.retained_commands()[0];
+        assert!(mark.outputrow.unwrap() > mark.row + 1);
+        assert_eq!(mark.endrow.unwrap(), mark.outputrow.unwrap() + 1);
+        assert_eq!(
+            term.text_range(
+                mark.outputrow.unwrap(),
+                0,
+                mark.endrow.unwrap() - 1,
+                i32::from(width)
+            )
+            .trim(),
+            "failed!"
+        );
+    }
+}
+
+#[test]
 fn command_marker_tracks_retained_text_across_scroll_and_reflow() {
     let mut term = Engine::new(10, 3);
     for byte in b"\x1b]16162;A\x07$ command\r\n\x1b]16162;C;{\"cmd64\":\"Y29tbWFuZA==\"}\x1b\\out\r\n\x1b]16162;D;{\"exitcode\":3}\x07" {

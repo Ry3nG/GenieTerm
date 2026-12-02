@@ -65,12 +65,11 @@ func testMarkdown(client: WaveClient, connection: String = "", home: URL = FileM
           text.string.components(separatedBy: "blocked").count == blocked.count + 1, !text.string.contains("relative"),
           text.string.contains("literal"),
           text.textStorage?.attribute(.link, at: (text.string as NSString).range(of: "File").location, effectiveRange: nil) == nil,
-          let menu = preview.subviews.compactMap({ $0 as? NSPopUpButton }).first,
-          menu.itemTitles == ["Table of Contents", "Native preview", "第二节"] else {
+          let button = preview.subviews.compactMap({ $0 as? NSButton }).first, button.title == "Contents",
+          preview.entries.map(\.title) == [ "Native preview", "第二节"] else {
         throw FileProblem("Incorrect \(location.local ? "local" : "SSH") Markdown preview: \(text.string)")
     }
-    menu.selectItem(at: 2)
-    menu.sendAction(menu.action, to: menu.target)
+    preview.jump(Int(preview.entries[1].value)!)
     guard text.selectedRange().location == (text.string as NSString).range(of: "第二节").location else {
         throw FileProblem("Table of contents did not jump past an image.")
     }

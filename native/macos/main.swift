@@ -30,19 +30,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 let count = try launchTabCount()
                 let client = WaveClient()
-                try await WaveImport.offer(to: client)
+                let welcome = WaveImport.welcome(for: client)
+                defer { welcome?.close() }
+                if let welcome {
+                    welcome.show { [weak self] in self?.launch?.cancel() }
+                    try await welcome.decide()
+                }
+                try Task.checkCancellation()
                 let workspace = WorkspaceManager(client: client)
                 manager = workspace
                 CommandNotifications.shared.manager = workspace
                 installTools(client: client)
                 try await client.start()
+                try Task.checkCancellation()
                 try await workspace.start(tabCount: count)
+                try Task.checkCancellation()
                 NSApp.activate(ignoringOtherApps: true)
             } catch is CancellationError {
                 requestQuit()
             } catch {
                 guard !quitting else { return }
-                fputs("GenieTerm Native: " + error.localizedDescription + "\n", stderr)
+                if Task.isCancelled { requestQuit(); return }
+                fputs("GenieTerm Preview: " + error.localizedDescription + "\n", stderr)
                 NSAlert(error: error).runModal()
                 requestQuit()
             }
@@ -67,7 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // AppKit spins a modal loop for terminateLater. Enter it outside the main
     // dispatch queue so the async workspace flush can still run on that queue.
     private func requestQuit() {
-        NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+        if !quitting { NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -81,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         signalQuit = false
         guard manager?.canQuit(checkActivity: checkActivity) != false else { return .terminateCancel }
         quitting = true
+        launch?.cancel()
         Task {
             await launch?.value
             await manager?.stop()
@@ -101,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.performClose(item)
             return
         }
-        manager?.dispatch(name, value: String(item.tag))
+        manager?.dispatch(name, value: item.tag == 0 ? "" : String(item.tag))
     }
 
     private func makeMenu() -> NSMenu {
@@ -121,13 +131,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.target = self
             return item
         }
-        let app = submenu("GenieTerm Native")
-        app.addItem(withTitle: "About GenieTerm Native", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let app = submenu("GenieTerm Preview")
+        app.addItem(withTitle: "About GenieTerm Preview", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
         command(app, "Settings…", "settings", ",")
         app.addItem(.separator())
-        app.addItem(withTitle: "Hide GenieTerm Native", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        app.addItem(withTitle: "Quit GenieTerm Native", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: "Hide GenieTerm Preview", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Quit GenieTerm Preview", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         let file = submenu("File")
         command(file, "New Terminal", "terminal", "n")

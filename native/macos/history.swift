@@ -117,72 +117,134 @@ struct HistoryPanel: View {
     @State private var status = "all"
     @State private var selected: String?
     @State private var message = ""
+    @State private var clearing = false
+    @FocusState private var searching: Bool
     private var rows: [HistoryEntry] {
         history.entries.filter { entry in
             (status == "all" || status == entry.status) &&
             (filter.isEmpty || [entry.command, entry.cwd, entry.connection].contains { $0.localizedCaseInsensitiveContains(filter) })
         }
     }
+    private func open(_ row: HistoryEntry) {
+        if row.blockid == ctx.blockID {
+            guard let terminal = ctx.terminal, let mark = terminal.retainedCommands().first(where: {
+                ($0.streamid == row.streamid || $0.started == row.startts) && String($0.text.prefix(4096)) == row.command
+            }) else { message = "The original output is no longer in scrollback."; return }
+            terminal.jump(to: mark)
+            close()
+        } else {
+            close()
+            ctx.open(["blockid":row.blockid,"startts":row.startts,"command":row.command,"streamid":row.streamid ?? ""])
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading) {
-            HStack {
-                TextField("Search commands, hosts or folders", text: $filter)
-                Picker("", selection: $status) {
-                    ForEach(["all", "success", "failed", "unknown"], id: \.self) { Text($0.capitalized) }
-                }.frame(width: 136)
-            }
+            TextField("Search commands, hosts or folders", text: $filter)
+                .focused($searching)
+                .onSubmit {
+                    if let row = rows.first(where:{ $0.id == selected }) ?? rows.first { open(row) }
+                }
+            Picker("", selection: $status) {
+                ForEach(["all", "success", "failed", "unknown"], id: \.self) { Text($0.capitalized) }
+            }.labelsHidden().pickerStyle(.segmented)
             List(rows, selection: $selected) { entry in
                 VStack(alignment: .leading) {
                     Text(entry.command).font(.system(.body, design: .monospaced)).lineLimit(2)
                     Text([entry.connection.isEmpty ? "Local" : entry.connection, entry.cwd, entry.status].joined(separator: "   "))
                         .foregroundStyle(.secondary)
-                }.tag(entry.id)
+                }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                 .simultaneousGesture(TapGesture(count:2).onEnded { open(entry) }).tag(entry.id)
             }
+            if rows.isEmpty { Text("No matching commands").foregroundStyle(.secondary) }
             if !history.error.isEmpty || !message.isEmpty { Text(history.error + message).foregroundStyle(.secondary) }
-            HStack {
-                Button("Clear History…") {
-                    if confirmAction("Clear command history?", "This removes all entries from this native profile.") { history.remove(nil) }
+            if clearing {
+                HStack {
+                    Text("Clear all saved commands?")
+                    Spacer()
+                    Button("Cancel") { clearing = false }
+                    Button("Clear All", role:.destructive) { history.remove(nil); clearing = false }
                 }
+            } else { HStack {
+                Button("Clear…") { clearing = true }
                 Spacer()
                 if let row = rows.first(where: { $0.id == selected }) {
                     Button("Remove") { history.remove(row.id) }
                     Button("Copy") { copyToolText(row.command) }
-                    Button("Open") {
-                        if row.blockid == ctx.blockID {
-                            guard let terminal = ctx.terminal, let mark = terminal.retainedCommands().first(where: {
-                                ($0.streamid == row.streamid || $0.started == row.startts) && $0.text == row.command
-                            }) else { message = "The original output is no longer in scrollback."; return }
-                            terminal.jump(to: mark.row)
-                        } else {
-                            ctx.open(["blockid": row.blockid, "startts": row.startts, "command": row.command, "streamid": row.streamid ?? ""])
-                        }
-                        close()
-                    }
+                    Button("Open") { open(row) }.keyboardShortcut(.defaultAction)
                     Button("Insert") {
                         if ctx.terminal?.insertCommand(row.command) == true { close() }
                         else { message = "Select an idle shell prompt, or copy the command." }
                     }.disabled(ctx.terminal == nil)
                 }
-            }
-        }
+            } }
+        }.controlSize(.small).onAppear { searching = true }
     }
 }
 
 extension TerminalView {
-    func output(of command: CommandMark) -> String {
-        guard let screen else { return "" }
-        let marks = retainedCommands()
-        let next = marks.first { $0.row > command.row }
-        let end = next.map { $0.row - 1 } ?? (screen.cursor.row - screen.offset - (screen.atprompt ? 1 : 0))
-        return capturedText(from: max(-screen.history, command.row + 1), to: end)
+    func commandRows(_ command: CommandMark) -> Range<Int>? {
+        guard let start = command.outputrow, let end = command.endrow, end >= start else { return nil }
+        return start..<end
+    }
+
+    func output(of command: CommandMark, limit: Int? = 262144) -> String {
+        guard let rows = commandRows(command) else { return "" }
+        return capturedText(from:rows.lowerBound,to:rows.upperBound - 1,limit:limit)
     }
 }
 
 @MainActor
-struct OutputPanel: View {
+struct TerminalFind: View {
+    let terminal: TerminalView
+    let close: () -> Void
+    @State private var query = ""
+    @State private var searched = ""
+    @State private var found = false
+
+    private func step(_ delta: Int) {
+        found = terminal.find(query,direction:delta,reset:searched != query)
+        searched = query
+    }
+
+    var body: some View {
+        HStack(spacing:6) {
+            PaletteSearch(query:$query, navigate:step,
+                          run:{ step(NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? -1 : 1) },
+                          close:close, placeholder:"Search scrollback")
+                .frame(height:24)
+            if !query.isEmpty && query == searched && !found {
+                Text("No match").font(.caption).foregroundStyle(.secondary)
+            }
+            Button { step(-1) } label: { Image(systemName:"chevron.up") }
+                .keyboardShortcut("g",modifiers:[.command,.shift]).help("Previous match (⇧↩)")
+                .disabled(query.isEmpty)
+            Button { step(1) } label: { Image(systemName:"chevron.down") }
+                .keyboardShortcut("g",modifiers:.command).help("Next match (↩)")
+                .disabled(query.isEmpty)
+        }.task(id:query) {
+            try? await Task.sleep(nanoseconds:130_000_000)
+            if !Task.isCancelled && searched != query { step(1) }
+        }
+    }
+}
+
+@MainActor
+func showInspector(ctx: ToolContext, terminal: TerminalView) {
+    let mark = terminal.activeCommand()
+    terminal.inspectMark = nil
+    let text = mark.map { terminal.output(of:$0) } ?? ""
+    ToolPanels.shared.show("Command Output", size:NSSize(width:740,height:350), in:terminal) {
+        OutputPanel(ctx:ctx,terminal:terminal,initial:mark,initialText:text,close:$0)
+    }
+}
+
+@MainActor
+private struct OutputPanel: View {
     let ctx: ToolContext
     let terminal: TerminalView
-    let inspect: Bool
+    let initial: CommandMark?
+    let initialText: String
     let close: () -> Void
     @State private var query = ""
     @State private var marks = [CommandMark]()
@@ -190,67 +252,120 @@ struct OutputPanel: View {
     @State private var snapshot = ""
     @State private var rows = 0..<0
     @State private var matches = [[Int]]()
+    @State private var notice = ""
+    @State private var initialized = false
+    @FocusState private var searching: Bool
     private var current: CommandMark? { marks.first { $0.started == choice } }
     private func capture() {
         guard let screen = terminal.screen else { return }
-        let start = current.map { $0.row + 1 } ?? -screen.history
-        snapshot = current.map { terminal.output(of: $0) } ?? terminal.capturedText(from: start, to: screen.rows - 1)
-        let end = current.flatMap { mark in marks.first { $0.row > mark.row }?.row }
-            ?? (inspect && screen.atprompt ? screen.cursor.row - screen.offset : screen.rows)
-        rows = start..<max(start, end)
+        rows = current.flatMap { terminal.commandRows($0) } ?? (-screen.history..<screen.rows)
+        snapshot = terminal.capturedText(from:rows.lowerBound,to:rows.upperBound - 1)
+        notice = ""
+    }
+    private func go(_ line: [Int]) {
+        let id = current?.streamid
+        let oldFirst = rows.lowerBound
+        close()
+        // Releasing a docked inspector restores the PTY height. Resolve the
+        // original command after that resize before selecting a matching line.
+        let first = terminal.retainedCommands().first { $0.streamid == id }?.outputrow
+        let shift = (first ?? oldFirst) - oldFirst
+        terminal.jump(to:line[0]+shift)
+        terminal.selectRows((line[0]+shift)..<(line[1]+shift+1))
+    }
+    private func choose(_ index: Int) {
+        guard marks.indices.contains(index) else { return }
+        let id = marks[index].streamid
+        let retained = terminal.retainedCommands()
+        guard let command = retained.first(where:{ $0.streamid == id }) else {
+            notice = "The command has left scrollback."
+            return
+        }
+        marks = retained
+        choice = command.started
+        terminal.jump(to:command)
+        capture()
+    }
+    private func copyAll() {
+        if let current {
+            guard let command = terminal.retainedCommands().first(where:{ $0.streamid == current.streamid }) else {
+                copyToolText(snapshot)
+                notice = "Output expired. Copied the retained preview."
+                return
+            }
+            copyToolText(terminal.output(of:command,limit:nil))
+        } else if let screen = terminal.screen {
+            copyToolText(terminal.capturedText(from:-screen.history,to:screen.rows - 1,limit:nil))
+        }
+        notice = "Copied output"
     }
     var body: some View {
         VStack {
-            if inspect && !marks.isEmpty {
-                Picker("Command", selection: $choice) {
-                    ForEach(marks, id: \.started) { Text($0.text).lineLimit(1).tag($0.started) }
-                }.onChange(of: choice) { _ in capture() }
-                if let current {
-                    let status = current.exitcode.map { "Exit \($0)" } ?? (current.running ? "Running" : "Finished")
-                    Text(status + "   " + (URL(string: current.directory)?.path ?? ""))
-                        .foregroundStyle(.secondary).lineLimit(1)
+            if let current, let index = marks.firstIndex(of:current) {
+                HStack {
+                    Button { choose(index - 1) } label: { Image(systemName:"chevron.left") }.disabled(index == 0)
+                    Button { choose(index + 1) } label: { Image(systemName:"chevron.right") }.disabled(index == marks.count - 1)
+                    Text(current.text).font(.system(.body,design:.monospaced)).lineLimit(1).help(current.text)
+                    Spacer()
+                    Text(current.status).foregroundColor(current.failed ? .red : .secondary)
                 }
             }
             TextField("Search retained output", text: $query)
+                .focused($searching)
+                .onSubmit { if let first = terminal.search(query, rows:rows).first { go(first) } }
             if query.isEmpty {
-                ScrollView([.vertical,.horizontal]) {
-                    Text(snapshot).font(.system(.body, design: .monospaced))
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                GeometryReader { size in
+                    ScrollView([.vertical,.horizontal]) {
+                        Text(snapshot.isEmpty ? "No output recorded." : snapshot)
+                            .font(.system(.body,design:.monospaced)).textSelection(.enabled)
+                            .frame(minWidth:size.size.width,minHeight:size.size.height,alignment:.topLeading)
+                    }
+                }
             } else {
                 List(matches, id: \.self) { line in
-                    Button { terminal.jump(to: line[0]); close() } label: {
+                    Button { go(line) } label: {
                         Text(terminal.capturedText(from: line[0], to: line[1])).font(.system(.body, design: .monospaced))
                     }.buttonStyle(.plain)
                 }
                 Text("\(matches.count) matching lines").foregroundStyle(.secondary)
             }
+            if !notice.isEmpty { Text(notice).foregroundStyle(.secondary) }
             HStack {
-                Button("Copy Output") { copyToolText(snapshot) }
+                Button("Copy Output",action:copyAll).disabled(snapshot.isEmpty)
                 Spacer()
                 if let current {
-                    Button("Jump") { terminal.jump(to: current.row); close() }
-                    Button("Copy Command") { copyToolText(current.text) }
-                    Button("Insert") { if terminal.insertCommand(current.text) { close() } }
-                    let task = (current.exitcode ?? 0) == 0 ? "explain" : "fix"
-                    Button(task.capitalized + " with AI") {
-                        ToolPanels.shared.show("Command AI", size: NSSize(width: 688, height: 600)) {
-                            AIComposer(ctx: ctx, close: $0, mode: task, command: current, captured: snapshot)
+                    Button("Jump") {
+                        guard terminal.retainedCommands().contains(where:{ $0.streamid == current.streamid }) else {
+                            notice = "The command has left scrollback."; return
+                        }
+                        close()
+                        if let mark = terminal.retainedCommands().first(where:{ $0.streamid == current.streamid }) {
+                            terminal.jump(to:mark)
                         }
                     }
+                    Button("Copy") { copyToolText(current.text); notice = "Copied command" }.help("Copy command")
+                    Button("Insert") {
+                        if terminal.insertCommand(current.text) { close() }
+                        else { notice = "Wait for an idle shell before inserting a command." }
+                    }
+                    let task = current.failed ? "fix" : "explain"
+                    Button(task.capitalized) { showCommandAI(ctx:ctx,mode:task,command:current,captured:snapshot) }
                 }
             }
-        }.task(id: "\(choice):\(query)") {
+        }.controlSize(.small).task(id: "\(choice):\(query)") {
             guard !query.isEmpty else { matches.removeAll(); return }
             try? await Task.sleep(nanoseconds: 140_000_000)
             if !Task.isCancelled { matches = terminal.search(query, rows: rows) }
         }.onAppear {
-            if inspect {
-                marks = terminal.retainedCommands()
-                choice = marks.first { $0.streamid == terminal.inspectMark }?.started ?? marks.last?.started ?? 0
-                terminal.inspectMark = nil
-            }
-            capture()
+            guard !initialized else { return }
+            initialized = true
+            marks = terminal.retainedCommands()
+            if let initial {
+                choice = initial.started
+                snapshot = initialText
+                rows = current.flatMap { terminal.commandRows($0) } ?? 0..<0
+            } else if let last = marks.last { choice = last.started; capture() }
+            searching = true
         }
     }
 }

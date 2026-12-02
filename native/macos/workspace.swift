@@ -44,11 +44,13 @@ struct TerminalPreferences {
 final class WorkspaceManager: NSObject, NSWindowDelegate {
     static private(set) var settings: [String: Any] = [:]
     static private(set) var themes: [String: Any] = [:]
+    private static var widgets: ToolData = [:]
     static private(set) var preferences = TerminalPreferences([:])
 
     private static func loadConfig(_ config: ToolData) {
         settings = config["settings"] as? ToolData ?? [:]
         themes = config["termthemes"] as? ToolData ?? [:]
+        widgets = config["widgets"] as? ToolData ?? [:]
         preferences = TerminalPreferences(config)
     }
     let client: WaveClient
@@ -82,8 +84,8 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
             await previous?.value
             do { try await operation() }
             catch {
-                fputs("GenieTerm Native: " + error.localizedDescription + "\n", stderr)
-                if let current, !stopping { NSAlert(error: error).beginSheetModal(for: current, completionHandler: nil) }
+                fputs("GenieTerm Preview: " + error.localizedDescription + "\n", stderr)
+                if let current, !stopping { workspaceNotice("Workspace", error.localizedDescription, in: current) }
             }
         }
     }
@@ -179,10 +181,10 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
             guard let ws = records.first(where: { $0["oid"] as? String == id }) else { return nil }
             return (id, ws["name"] as? String ?? "Workspace")
         }
-        updateWorkspaceMenus()
+        updateWorkspaceNames()
     }
 
-    private func updateWorkspaceMenus() {
+    private func updateWorkspaceNames() {
         for window in windows.values { window.host.updateWorkspaces(workspaces, activeID: window.workspaceID) }
     }
 
@@ -190,12 +192,13 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         guard let i = workspaces.firstIndex(where: { $0.0 == window.workspaceID }), workspaces.indices.contains(i + step) else { return }
         workspaces.swapAt(i, i + step)
         UserDefaults.standard.set(workspaces.map { $0.0 }, forKey: orderKey)
-        updateWorkspaceMenus()
+        updateWorkspaceNames()
     }
 
     func switchWorkspace(_ id: String, in window: WorkspaceWindow) async throws {
+        ToolPanels.shared.dismiss(in: window)
         if let existing = self.window(for: id) {
-            updateWorkspaceMenus()
+            updateWorkspaceNames()
             existing.makeKeyAndOrderFront(nil)
             return
         }
@@ -212,6 +215,8 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
             let name = ws["name"] as? String ?? (workspaces.isEmpty ? "Workspace" : "Workspace " + String(workspaces.count + 1))
             _ = try await client.service("workspace", "UpdateWorkspace", [window.workspaceID, name, "", "", true])
         }
+        window.host.widgetsVisible = (ws["meta"] as? ToolData)?["layout:widgetsvisible"] as? Bool == true
+        window.host.configureWidgets(Self.widgets, workspaceID: window.workspaceID)
         window.tabIDs = ws["tabids"] as? [String] ?? []
         let records = try await objects(window.tabIDs.map { "tab:" + $0 })
         for tab in records {
@@ -240,6 +245,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         if persist { _ = try await client.service("workspace", "SetActiveTab", [window.workspaceID, id]) }
         let tab = try await load(id, in: window)
         if let old = window.active, old !== tab, old.multiInput { old.setMultiInput(false) }
+        if window.active !== tab { ToolPanels.shared.dismiss(in: window) }
         window.active = tab
         window.host.show(tab)
         updateTitles(window)
@@ -266,7 +272,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         guard let tab = window.active else { return }
         for pane in tab.panes.values { pane.updateTitle() }
         let pane = tab.focusedPane
-        window.title = pane?.terminal?.windowTitle ?? ("GenieTerm Native — " + (pane?.title ?? "Workspace"))
+        window.title = pane?.terminal?.windowTitle ?? ("GenieTerm Preview — " + (pane?.title ?? "Workspace"))
         let labels = window.tabIDs.map { id -> String in
             let name = names[id] ?? "Tab"
             let title = tabs[id]?.focusedPane?.title ?? "Terminal"
@@ -334,7 +340,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         _ = try await client.service("object", "UpdateObject", [record, false])
     }
 
-    private func mount(_ item: [String: Any], id: String, in tab: WorkspaceTab, frame: NSRect) throws {
+    func mount(_ item: [String: Any], id: String, in tab: WorkspaceTab, frame: NSRect) throws {
         let meta = item["meta"] as? [String: Any] ?? [:]
         let body: NSView
         let open = opener(tabID: tab.id, blockID: id)
@@ -400,14 +406,17 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
 
     private func applySettings() {
         applyAppearance()
-        for window in windows.values { window.host.configure(Self.settings) }
+        for window in windows.values {
+            window.host.configure(Self.settings)
+            window.host.configureWidgets(Self.widgets, workspaceID: window.workspaceID)
+        }
         for tab in tabs.values {
             for pane in tab.panes.values { update(pane, object: pane.object) }
         }
         enqueue { self.trimCache() }
     }
 
-    private func dispose(_ id: String, from tab: WorkspaceTab) {
+    func dispose(_ id: String, from tab: WorkspaceTab) {
         if let pane = tab.panes.removeValue(forKey: id) {
             for slot in Array(pane.apps.keys) { removeApp(slot, from: pane) }
             pane.lifecycle?.dispose()
@@ -445,7 +454,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
     private var quittingLastWindow = false
     func canQuit(checkActivity: Bool) -> Bool {
         let key = quittingLastWindow ? "window:confirmclose" : "app:confirmquit"
-        if checkActivity && !confirmClosing(tabs.values.flatMap { $0.panes.values }, title: "Quit GenieTerm Native?", key: key) {
+        if checkActivity && !confirmClosing(tabs.values.flatMap { $0.panes.values }, title: "Quit GenieTerm Preview?", key: key) {
             return false
         }
         return canClose()
@@ -468,6 +477,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
     }
 
     func remove(_ window: WorkspaceWindow) {
+        ToolPanels.shared.dismiss(in: window)
         frameWrites.removeValue(forKey: window.id)?.cancel()
         for tab in Array(tabs.values) where tab.workspaceID == window.workspaceID { discard(tab) }
         windows[window.id] = nil
@@ -580,9 +590,11 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
             }
             if let tab = tabs[id], let ids = obj?["blockids"] as? [String], Set(ids) != Set(tab.panes.keys) { refreshSoon(id) }
         case "workspace":
-            if let window = window(for: id), let obj,
-               obj["tabids"] as? [String] != window.tabIDs || obj["activetabid"] as? String != window.active?.id {
-                refreshSoon(id)
+            if let window = window(for: id), let obj {
+                window.host.widgetsVisible = (obj["meta"] as? ToolData)?["layout:widgetsvisible"] as? Bool == true
+                if obj["tabids"] as? [String] != window.tabIDs || obj["activetabid"] as? String != window.active?.id {
+                    refreshSoon(id)
+                }
             }
         default: break
         }

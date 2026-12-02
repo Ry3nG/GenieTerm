@@ -66,8 +66,14 @@ struct SettingsEdits {
 @MainActor
 struct NativeSettings: View {
     let ctx: ToolContext
+    var close: () -> Void = {}
+
     @State private var tab = "Terminal"
     @State private var settings: ToolData = [:]
+    @State private var workspaceID: String?
+    @State private var widgets = false
+    @State private var widgetChange: Bool?
+    private var hasChanges: Bool { widgetChange != nil || !draft.isEmpty }
     @State private var draft: ToolData = [:]
     @State private var themes: [String] = []
     @State private var ai: ToolData = [:]
@@ -107,188 +113,271 @@ struct NativeSettings: View {
     private var info: ToolData { engines.first { $0["id"] as? String == engine } ?? [:] }
     private var endpointEdited: Bool { draft["commandai:engine"] != nil || draft["commandai:baseurl"] != nil }
 
+    private let categories = [
+        ("Workspace", "square.stack.3d.up"), ("Terminal", "terminal"), ("Files", "folder"),
+        ("Browser", "globe"), ("Command AI", "sparkles"), ("Configuration", "doc.text")
+    ]
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Picker("Settings", selection: $tab) {
-                ForEach(["Workspace", "Terminal", "Files", "Browser", "Command AI"], id: \.self) { Text($0) }
-            }.pickerStyle(.segmented).labelsHidden()
-            ScrollView {
-                Form {
-                    switch tab {
-                    case "Workspace": workspace
-                    case "Files": files
-                    case "Browser": browser
-                    case "Command AI": commandAI
-                    default: terminal
-                    }
-                }
-                .padding(.vertical, 10)
-                .disabled(!ready || busy)
-            }
-            if !result.isEmpty {
-                Text(result).font(.callout).textSelection(.enabled)
-                    .foregroundColor(failed ? .red : .secondary)
-            }
-            Divider()
-            HStack {
-                Menu("Configuration Files") {
-                    ForEach(["settings.json", "connections.json", "termthemes.json"], id: \.self) { name in
-                        Button("Edit " + name) {
-                            ctx.open(FileLocation(ctx.client.configDirectory.appendingPathComponent(name).path).block(edit: true))
+        GeometryReader { geometry in
+            let compact = geometry.size.width < 580
+            HStack(alignment: .top, spacing: compact ? 8 : 20) {
+                ScrollView {
+                    VStack(spacing: 3) {
+                        ForEach(categories.indices, id: \.self) { i in
+                            category(categories[i].0, categories[i].1, compact: compact)
                         }
                     }
-                    Button("Browse Configuration Folder") { ctx.open(FileLocation(ctx.client.configDirectory.path).block()) }
-                }.fixedSize()
-                Spacer()
-                if busy { ProgressView().controlSize(.small) }
-                Button("Reload", action: reload).disabled(busy)
-                Button("Apply", action: apply).disabled(busy || draft.isEmpty || !ready)
-            }
+                }.frame(width: compact ? 34 : 146)
+                Divider()
+                VStack(alignment: .leading, spacing: 12) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            Text(tab).font(.title3.weight(.semibold))
+                            switch tab {
+                            case "Workspace": workspace
+                            case "Files": files
+                            case "Browser": browser
+                            case "Command AI": commandAI
+                            case "Configuration": configuration
+                            default: terminal
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.trailing, 8)
+                        .padding(.bottom, 8)
+                        .disabled(!ready || busy)
+                    }.id(tab)
+                    if !result.isEmpty {
+                        Text(result).font(.callout).textSelection(.enabled)
+                            .foregroundColor(failed ? .red : .secondary)
+                    }
+                    Divider()
+                    HStack {
+                        if busy { ProgressView().controlSize(.small) }
+                        else if hasChanges && !compact {
+                            Text("Unapplied changes").font(.callout).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Reload", action: reload).disabled(busy)
+                        Button("Apply", action: apply).buttonStyle(.borderedProminent)
+                            .disabled(busy || !hasChanges || !ready)
+                    }
+                    .padding(.trailing, 8)
+                }
+            }.frame(maxWidth: 925).frame(maxWidth: .infinity)
         }
         .task {
+            // Back to this page must not discard unapplied edits.
+            guard !ready, !busy else { return }
             if ctx.meta["file"] as? String == "commandai" { tab = "Command AI" }
             reload()
         }
-        .onChange(of: tab) { selected in
-            if selected == "Command AI", !busy, ai.isEmpty { perform { try await loadStatus() } }
+    }
+
+    private func category(_ name: String, _ symbol: String, compact: Bool) -> some View {
+        Button {
+            tab = name
+            if tab == "Command AI", ai.isEmpty { perform { try await loadStatus() } }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: symbol).foregroundColor(.accentColor).frame(width: 16)
+                if !compact {
+                    Text(name).fontWeight(tab == name ? .semibold : .regular)
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 33, alignment: compact ? .center : .leading)
+            .padding(.horizontal, compact ? 0 : 9)
+            .background(tab == name ? Color.accentColor.opacity(0.16) : .clear)
+            .cornerRadius(7).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(name).accessibilityLabel(name)
+        .accessibilityAddTraits(tab == name ? [.isSelected] : [])
+        .disabled(busy)
+    }
+
+    private func card<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 12, content: content)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color(nsColor: Chrome.panel))
+                .cornerRadius(8)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: Chrome.line), lineWidth: 1))
+        }
+    }
+
+    private func switchRow(_ title: String, _ name: String, _ fallback: Bool) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Toggle(title, isOn: check(name, fallback)).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }
+    }
+
+    private func numeric(_ title: String, _ name: String, _ fallback: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            TextField(title, text: field(name), prompt: Text(fallback))
+                .multilineTextAlignment(.trailing).frame(width: 68)
+        }
+    }
+
+    private func input(_ title: String, _ name: String, _ prompt: String = "") -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+            TextField(title, text: field(name), prompt: Text(prompt))
+        }
+    }
+
+    private func options(_ label: String, _ key: String, _ fallback: String, _ options: [(String, String)]) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+            Picker(label, selection: field(key, fallback)) {
+                ForEach(options.indices, id: \.self) { i in Text(options[i].1).tag(options[i].0) }
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
         }
     }
 
     @ViewBuilder private var workspace: some View {
-        Picker("Appearance", selection: field("app:theme", "dark")) {
-            Text("Dark").tag("dark")
-            Text("Light").tag("light")
+        card("Appearance") {
+            options("Theme", "app:theme", "dark", [("dark", "Dark"), ("light", "Light"), ("system", "System")])
+            options("App icon", "app:icon", "default", [("default", "Default"), ("black", "Black"), ("white", "White")])
+            options("Tab bar", "app:tabbar", "top", [("top", "Top"), ("left", "Left")])
+            switchRow("Hide tab bar", "app:hidetabbar", false)
+            switchRow("Hide both sidebars", "app:hidesidebar", false)
+            if workspaceID != nil {
+                let hidden = check("app:hidesidebar", false).wrappedValue
+                HStack {
+                    Text("Show widgets bar in this workspace")
+                    Spacer()
+                    Toggle("Widgets bar", isOn: Binding(get: { !hidden && (widgetChange ?? widgets) },
+                                                        set: { widgetChange = $0 == widgets ? nil : $0 }))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                }.disabled(hidden)
+            }
+            numeric("Gap between panes", "window:tilegapsize", "6")
         }
-        Picker("App icon", selection: field("app:icon", "default")) {
-            Text("Default").tag("default")
-            Text("Black").tag("black")
-            Text("White").tag("white")
+        card("Windows and tabs") {
+            switchRow("Restore the last window after closing it", "window:savelastwindow", false)
+                .help("If disabled, closing the last window discards its unnamed workspace.")
+            switchRow("Confirm before closing running work or unsaved tabs", "window:confirmclose", false)
+            switchRow("Always confirm before closing a tab", "tab:confirmclose", false)
+            switchRow("Confirm before quitting with running commands", "app:confirmquit", true)
+            numeric("Cached tabs per window", "window:maxtabcachesize", "10")
+            Text("A lower limit releases idle terminal views sooner. Shells keep running. Active work and tools can exceed this limit.")
+                .font(.caption).foregroundStyle(.secondary)
         }
-        Picker("Tab bar position", selection: field("app:tabbar", "top")) {
-            Text("Top").tag("top")
-            Text("Left").tag("left")
-        }
-        Toggle("Hide the tab bar", isOn: check("app:hidetabbar", false))
-        Toggle("Restore the last window after closing it", isOn: check("window:savelastwindow", false))
-            .help("If disabled, closing the last window discards its unnamed workspace.")
-        TextField("Gap between panes", text: field("window:tilegapsize"), prompt: Text("3"))
-        TextField("Cached tabs per window", text: field("window:maxtabcachesize"), prompt: Text("10"))
-        Text("A lower limit releases idle terminal views sooner. Shells keep running. Active work and tools can exceed this limit.")
-            .font(.caption).foregroundColor(.secondary)
-        Toggle("Confirm before closing running work or unsaved tabs", isOn: check("window:confirmclose", false))
-        Toggle("Always confirm before closing a tab", isOn: check("tab:confirmclose", false))
-        Toggle("Confirm before quitting with running commands", isOn: check("app:confirmquit", true))
     }
 
     @ViewBuilder private var terminal: some View {
-        Text("Terminal settings can be overridden by a connection or an individual block.")
-            .font(.caption).foregroundColor(.secondary)
-        HStack {
-            TextField("Local shell", text: field("term:localshellpath"), prompt: Text("Login shell"))
-            Button("Browse…") {
-                let panel = NSOpenPanel()
-                panel.directoryURL = URL(fileURLWithPath: "/bin")
-                if panel.runModal() == .OK, let path = panel.url?.path { draft["term:localshellpath"] = path }
-            }
+        card("Appearance") {
+            SettingsChoices(title: "Terminal theme", options: [("", "Native default")] + themes.map { ($0, $0) },
+                            selection: field("term:theme"))
+            input("Font family", "term:fontfamily", "System monospace")
+            numeric("Font size", "term:fontsize", "14")
+            options("Presentation", "term:presentation", "semantic", [("semantic", "Markers"), ("classic", "Classic")])
+            options("Cursor", "term:cursor", "block", [("block", "Block"), ("bar", "Bar"), ("underline", "Underline")])
+            switchRow("Blink cursor", "term:cursorblink", false)
+            Text("A connection or an individual block can override these defaults.").font(.caption).foregroundStyle(.secondary)
         }
-        Text("Shell changes apply to new local sessions.").font(.caption).foregroundColor(.secondary)
-        TextField("Font family", text: field("term:fontfamily"), prompt: Text("System monospace"))
-        TextField("Font size", text: field("term:fontsize"), prompt: Text("14"))
-        Picker("Terminal theme", selection: field("term:theme")) {
-            Text("Native default").tag("")
-            ForEach(themes, id: \.self) { Text($0) }
-        }
-        Picker("Presentation", selection: field("term:presentation", "semantic")) {
-            Text("Show command markers").tag("semantic")
-            Text("Classic").tag("classic")
-        }
-        TextField("Scrollback lines", text: field("term:scrollback"), prompt: Text("2000"))
-        Toggle("Suggest completions while typing", isOn: check("term:commandcomposer", false))
-        DisclosureGroup("Input and clipboard") {
-            Picker("Cursor", selection: field("term:cursor", "block")) {
-                ForEach(["block", "bar", "underline"], id: \.self) { Text($0.capitalized) }
+        card("Shell") {
+            HStack(alignment: .bottom) {
+                input("Local shell", "term:localshellpath", "Login shell")
+                Button("Browse…") {
+                    let panel = NSOpenPanel()
+                    panel.directoryURL = URL(fileURLWithPath: "/bin")
+                    if panel.runModal() == .OK, let path = panel.url?.path { draft["term:localshellpath"] = path }
+                }
             }
-            Picker("Allow shells to copy via OSC 52", selection: field("term:osc52", "always")) {
-                Text("Always").tag("always")
-                Text("Focused terminal").tag("focus")
-            }
-            Toggle("Blink the cursor", isOn: check("term:cursorblink", false))
-            Toggle("Copy text on selection", isOn: check("term:copyonselect", true))
-            Toggle("Trim trailing whitespace when copying", isOn: check("term:trimtrailingwhitespace", true))
-            Toggle("Paste on right click", isOn: check("app:rightclickpaste", false))
-            Toggle("Allow bracketed paste", isOn: check("term:allowbracketedpaste", true))
+            Text("Shell changes apply to new local sessions.").font(.caption).foregroundStyle(.secondary)
+            numeric("Scrollback lines", "term:scrollback", "2000")
+            switchRow("Suggest completions while typing", "term:commandcomposer", false)
+            switchRow("Use Option as Meta", "term:macoptionismeta", false)
+            switchRow("Shift-Return inserts a newline", "term:shiftenternewline", true)
+        }
+        card("Clipboard") {
+            options("Allow shells to copy via OSC 52", "term:osc52", "always", [("always", "Always"), ("focus", "Focused only")])
+            switchRow("Copy text on selection", "term:copyonselect", true)
+            switchRow("Trim trailing whitespace when copying", "term:trimtrailingwhitespace", true)
+            switchRow("Paste on right click", "app:rightclickpaste", false)
+            switchRow("Allow bracketed paste", "term:allowbracketedpaste", true)
                 .help("Lets supported programs distinguish pasted text from typed keys.")
-            Toggle("Use Option as Meta", isOn: check("term:macoptionismeta", false))
-            Toggle("Shift-Return inserts a newline", isOn: check("term:shiftenternewline", true))
         }
-        DisclosureGroup("Remote sessions and notifications") {
-            Toggle("Keep new SSH shells across disconnects", isOn: check("term:durable", true))
+        card("Remote sessions and notifications") {
+            switchRow("Keep new SSH shells across disconnects", "term:durable", true)
                 .help("Requires the GenieTerm helper on the remote host.")
-            Toggle("Offer port forwarding for remote links", isOn: check("term:forwardoffer", true))
-            Toggle("Sound the terminal bell", isOn: check("term:bellsound", false))
-            Toggle("Signal a bell in the Dock when inactive", isOn: check("term:bellindicator", true))
-            TextField("Notify after (seconds, 0 disables)", text: field("term:notifyafter"), prompt: Text("10"))
+            switchRow("Offer port forwarding for remote links", "term:forwardoffer", true)
+            switchRow("Sound the terminal bell", "term:bellsound", false)
+            switchRow("Signal a bell in the Dock when inactive", "term:bellindicator", true)
+            numeric("Notify after (seconds, 0 disables)", "term:notifyafter", "10")
         }
     }
 
     @ViewBuilder private var files: some View {
-        Toggle("Show hidden files", isOn: check("preview:showhiddenfiles", true))
-        Picker("Sort new folders by", selection: field("preview:defaultsort", "name")) {
-            Text("Name").tag("name")
-            Text("Last modified").tag("modtime")
+        card("File browser") {
+            switchRow("Show hidden files", "preview:showhiddenfiles", true)
+            options("Sort new folders by", "preview:defaultsort", "name", [("name", "Name"), ("modtime", "Last modified")])
         }
-        TextField("Editor font size", text: field("editor:fontsize"), prompt: Text("13"))
-        Toggle("Wrap long lines", isOn: check("editor:wordwrap", false))
-        Toggle("Show a minimap in the advanced editor", isOn: check("editor:minimapenabled", false))
-        Toggle("Pin scope headings in the advanced editor", isOn: check("editor:stickyscrollenabled", false))
+        card("Editor") {
+            numeric("Font size", "editor:fontsize", "13")
+            switchRow("Wrap long lines", "editor:wordwrap", false)
+            switchRow("Show a minimap in the advanced editor", "editor:minimapenabled", false)
+            switchRow("Pin scope headings in the advanced editor", "editor:stickyscrollenabled", false)
+        }
     }
 
-    @ViewBuilder private var browser: some View {
-        TextField("Home address", text: field("web:defaulturl"))
-        TextField("Search address", text: field("web:defaultsearch"), prompt: Text("https://www.google.com/search?q={query}"))
-        Text("Use {query} for the search terms.").font(.caption).foregroundColor(.secondary)
+    private var browser: some View {
+        card("Web browsing") {
+            input("Home address", "web:defaulturl")
+            input("Search address", "web:defaultsearch", "https://www.google.com/search?q={query}")
+            Text("Use {query} for the search terms.").font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     @ViewBuilder private var commandAI: some View {
-        Picker("Engine", selection: field("commandai:engine")) {
-            Text("Choose an engine").tag("")
-            ForEach(engines.indices, id: \.self) { i in
-                Text(engines[i]["label"] as? String ?? "").tag(engines[i]["id"] as? String ?? "")
+        card("Provider") {
+            SettingsChoices(title: "Engine",
+                            options: [("", "Choose engine")] + engines.map { ($0["id"] as? String ?? "", $0["label"] as? String ?? "") },
+                            selection: field("commandai:engine"))
+            if !engine.isEmpty {
+                if ["openai", "anthropic", "ollama"].contains(engine) {
+                    input("Base URL", "commandai:baseurl", info["baseurl"] as? String ?? "Default endpoint")
+                }
+                if endpointEdited {
+                    Text("Apply the engine and endpoint before configuring its key or fetching models.").font(.caption)
+                } else {
+                    Text(info["detail"] as? String ?? (info["signedin"] as? Bool == true ? "Ready" : "Unavailable"))
+                        .foregroundColor(.secondary)
+                    if let fix = info["fixcommand"] as? String, !fix.isEmpty {
+                        Text(fix).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    }
+                    if info["needskey"] as? Bool == true { apiKey }
+                }
             }
+            Button("Check Engines") { perform { try await loadStatus(refresh: true) } }
         }
         if !engine.isEmpty {
-            if ["openai", "anthropic", "ollama"].contains(engine) {
-                TextField("Base URL", text: field("commandai:baseurl"), prompt: Text(info["baseurl"] as? String ?? "Default endpoint"))
-            }
-            if endpointEdited {
-                Text("Apply the engine and endpoint before configuring its key or fetching models.").font(.caption)
-            } else {
-                Text(info["detail"] as? String ?? (info["signedin"] as? Bool == true ? "Ready" : "Unavailable"))
-                    .foregroundColor(.secondary)
-                if let fix = info["fixcommand"] as? String, !fix.isEmpty {
-                    Text(fix).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                }
-                if info["needskey"] as? Bool == true { apiKey }
-            }
-            HStack {
-                TextField("Model", text: field("commandai:model"), prompt: Text(info["defaultmodel"] as? String ?? "Engine default"))
-                if !models.isEmpty {
-                    Menu("Select") {
-                        ForEach(models, id: \.self) { model in Button(model) { draft["commandai:model"] = model } }
-                    }.fixedSize()
-                }
+            card("Model and context") {
+                input("Model", "commandai:model", info["defaultmodel"] as? String ?? "Engine default")
                 Button("Fetch Models", action: fetchModels).disabled(endpointEdited)
+                if !models.isEmpty {
+                    SettingsChoices(title: "Available models", options: models.map { ($0, $0) }, selection: field("commandai:model"))
+                }
+                switchRow("Include recent terminal output", "commandai:includeoutput", true)
+                switchRow("Suggest commands for natural-language shell errors", "commandai:inline", true)
             }
-            Toggle("Include recent terminal output", isOn: check("commandai:includeoutput", true))
-            Toggle("Suggest commands for natural-language shell errors", isOn: check("commandai:inline", true))
         }
-        Button("Check Engines") { perform { try await loadStatus(refresh: true) } }
     }
 
     @ViewBuilder private var apiKey: some View {
         let configured = info["haskey"] as? Bool == true
+        SecureField("API key", text: $key, prompt: Text(configured ? "Key configured" : "Enter API key"))
         HStack {
-            SecureField("API key", text: $key, prompt: Text(configured ? "Key configured" : "Enter key"))
             Button("Store Key") { updateKey(remove: false) }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             if configured {
                 Button("Remove…") {
@@ -296,6 +385,23 @@ struct NativeSettings: View {
                 }
             }
         }
+    }
+
+    private var configuration: some View {
+        card("Configuration files") {
+            ForEach(["settings.json", "connections.json", "termthemes.json", "widgets.json"], id: \.self) { name in
+                Button { openConfig(name) } label: { Label("Edit " + name, systemImage: "doc.text") }.buttonStyle(.link)
+            }
+            Divider()
+            Button { openConfig(nil) } label: { Label("Browse folder", systemImage: "folder") }.buttonStyle(.link)
+        }
+    }
+
+    private func openConfig(_ name: String?) {
+        if (hasChanges || !key.isEmpty) && !confirmAction("Discard unapplied settings?", "Open the configuration file.") { return }
+        let path = name.map { ctx.client.configDirectory.appendingPathComponent($0) } ?? ctx.client.configDirectory
+        close()
+        ctx.open(FileLocation(path.path).block(edit: name != nil))
     }
 
     private func perform(_ action: @escaping () async throws -> Void) {
@@ -318,9 +424,13 @@ struct NativeSettings: View {
     }
 
     private func reload() {
-        if (!draft.isEmpty || !key.isEmpty) && !confirmAction("Discard unapplied settings?", "Reload the saved configuration.") { return }
+        if (hasChanges || !key.isEmpty) && !confirmAction("Discard unapplied settings?", "Reload the saved configuration.") { return }
         perform {
             settings = try await config()
+            let window = NSApp.windows.compactMap { $0 as? WorkspaceWindow }.first { $0.active?.panes[ctx.blockID] != nil }
+            workspaceID = window?.workspaceID
+            widgets = window?.host.widgetsVisible ?? false
+            widgetChange = nil
             draft = [:]
             key = ""
             ready = true
@@ -333,6 +443,13 @@ struct NativeSettings: View {
         perform {
             let changes = try SettingsEdits.values(draft)
             let changedEndpoint = endpointEdited
+            if let workspaceID, let show = widgetChange {
+                _ = try await ctx.client.service("object", "UpdateObjectMeta",
+                                                 ["workspace:" + workspaceID, ["layout:widgetsvisible": show]])
+                widgets = show
+                widgetChange = nil
+            }
+            if changes.isEmpty { result = "Settings applied."; return }
             _ = try await ctx.client.rpc("setconfig", changes)
             // Config reloads through a file watcher. The secret name must refer to the
             // newly selected endpoint before we make key controls available again.
@@ -387,5 +504,63 @@ struct NativeSettings: View {
             try await loadStatus(refresh: true)
             result = remove ? "Saved key removed." : "Key saved."
         }
+    }
+}
+
+// The potentially long lists stay in the page. Short, fixed choices use segments.
+@MainActor
+private struct SettingsChoices: View {
+    let title: String
+    let options: [(String, String)]
+    @Binding var selection: String
+    @State private var expanded = false
+    @State private var query = ""
+    @FocusState private var editingQuery: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                query = ""
+                expanded.toggle()
+            } label: {
+                HStack {
+                    Text(title)
+                    Spacer()
+                    Text(options.first { $0.0 == selection }?.1 ?? selection)
+                        .foregroundColor(.secondary).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.caption).foregroundColor(.accentColor)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if expanded {
+                let rows = query.isEmpty ? options : options.filter { $0.1.localizedCaseInsensitiveContains(query) }
+                TextField("Filter", text: $query).focused($editingQuery)
+                    .onAppear { editingQuery = true }
+                    .onSubmit { if let first = rows.first { select(first.0) } }
+                if rows.isEmpty { Text("No matches").foregroundStyle(.secondary) }
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(rows.indices, id: \.self) { i in
+                            let (value, label) = rows[i]
+                            Button { select(value) } label: {
+                                HStack {
+                                    Text(label).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    if value == selection { Image(systemName: "checkmark").foregroundColor(.accentColor) }
+                                }
+                                .padding(.horizontal, 8).frame(height: 27)
+                                .background(value == selection ? Color.accentColor.opacity(0.15) : .clear)
+                                .cornerRadius(5).contentShape(Rectangle())
+                            }.buttonStyle(.plain).help(label)
+                        }
+                    }
+                }.frame(height: CGFloat(29 * min(rows.count, 6)))
+            }
+        }
+    }
+
+    private func select(_ value: String) {
+        if selection != value { selection = value }
+        expanded = false
     }
 }

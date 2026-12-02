@@ -438,6 +438,28 @@ unsafe extern "C" fn gt_text_range(
 }
 
 #[no_mangle]
+unsafe extern "C" fn gt_find(
+    window: *mut Window,
+    query: *const c_char,
+    row: i32,
+    col: i32,
+    backwards: bool,
+) -> *mut c_char {
+    let Some(window) = window.as_ref().filter(|_| !query.is_null()) else {
+        return ptr::null_mut();
+    };
+    let needle = CStr::from_ptr(query).to_string_lossy();
+    let hit = window
+        .session
+        .screen
+        .lock()
+        .unwrap()
+        .engine
+        .find(&needle, row, col, backwards);
+    hit.map_or(ptr::null_mut(), |cells| json_string(&cells))
+}
+
+#[no_mangle]
 unsafe extern "C" fn gt_search(
     window: *mut Window,
     query: *const c_char,
