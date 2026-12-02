@@ -55,6 +55,23 @@ Each run launches a fresh app and an isolated zsh configuration. Only the active
 
 The stable local path persists a circular terminal file, publishes block-file events, and feeds xterm.js. The native path retains scrollback in memory. Both use 2,000 grid rows by default. The comparison therefore measures the cost of the two implemented paths as a whole. It cannot isolate the contribution of Rust, the GUI runtime or output persistence.
 
+## Measured results
+
+On December 2, 2026, we compared the standalone app with GenieTerm 1.7.3 on an 11-core M3 Pro with 18 GB of memory and macOS 26.5. Both windows occupied the same 1050 × 708 points on the built-in 2×, 120 Hz display. Both used a 14-point font. The native grid measured 119 × 36 cells with one tab and 119 × 35 with ten. The Electron grid measured 123 × 39. Each configuration ran three times, alternating app order between repetitions.
+
+| Local shells | App | Idle footprint | 200k lines to cursor reply | CPU for 1M lines | Key to frame P50 | Key to frame P95 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | GenieTerm 1.7.3 | 365.9 MiB | 67.6 ms | 0.811 s | 22.6 ms | 36.1 ms |
+| 1 | GenieTerm Native | 60.4 MiB | 19.0 ms | 0.248 s | 25.4 ms | 32.9 ms |
+| 10 | GenieTerm 1.7.3 | 514.5 MiB | 76.2 ms | 0.871 s | 23.4 ms | 34.1 ms |
+| 10 | GenieTerm Native | 151.9 MiB | 19.2 ms | 0.231 s | 23.8 ms | 38.7 ms |
+
+Each cell is the median of three per-run results. Within a run the output figure is the median of five batches, while the key P95 is the 24th sorted observation out of 25. Across all 12 runs the probe observed 300 color transitions and the workload received all 300 corresponding parser acknowledgements. The corrected tab-cycling menu shortcuts shipped in the local bundle were applied after this matrix.
+
+The native path used 83% less idle memory with one shell and 70% less with ten. It processed bulk output 3.6–4.0 times as fast and used 69–74% less CPU for that workload. Interactive frame latency showed no consistent advantage. At ten tabs the individual P95 measurements ranged from 31 to 45 ms for native and 31 to 54 ms for Electron.
+
+An earlier native build gave each shell its own AppKit window. Its ten-tab idle footprint across three launches was 217, 220 and 371 MiB. Sharing a window reduced the median to 152 MiB while all ten shell processes remained live.
+
 ## Where Rust fits in the shipping app
 
 | Module | What the code and the benchmark support |
