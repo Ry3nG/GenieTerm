@@ -12,6 +12,7 @@ final class WaveTerminal {
     private var terminal: UnsafeMutableRawPointer?
     private var cols: UInt16
     private var rows: UInt16
+    private(set) var replayingSavedSize = false
     private var block: [String: Any] = [:]
     private var observers: [UUID] = []
     private var attach: Task<Void, Error>?
@@ -344,6 +345,22 @@ final class WaveTerminal {
         }.min() ?? file.size
         let count = replay ? min(liveStart, file.size) - offset : file.size - offset
         let bytes = file.bytes.dropFirst(offset - start).prefix(count)
+        // Cursor-addressed programs and zsh's right-margin prompt overwrite
+        // depend on the recorded width. Reflow only after their redraws finish.
+        if replay, offset == start, !bytes.isEmpty, let terminal,
+           let runtime = block["runtimeopts"] as? [String: Any],
+           let saved = runtime["termsize"] as? [String: Int],
+           let width = saved["cols"], (2...1024).contains(width),
+           let height = saved["rows"], (1...512).contains(height) {
+            replayingSavedSize = true
+            gt_resize(terminal, UInt16(width), UInt16(height))
+        }
+        defer {
+            if replayingSavedSize, let terminal {
+                replayingSavedSize = false
+                gt_resize(terminal, cols, rows)
+            }
+        }
         for part in stride(from: bytes.startIndex, to: bytes.endIndex, by: 128 * 1024) {
             let end = min(part + 128 * 1024, bytes.endIndex)
             feed(bytes[part..<end], replay: replay)

@@ -91,6 +91,19 @@ struct WindowSmoke {
         view.insertText("中文", replacementRange: absent)
         view.send("'\r")
         try wait(row("中文") != nil && view.screen?.latest?.exitcode == 0, "Committed Chinese text and command exit")
+        guard let mark = view.screen?.commands.last else { throw fail("No visible command badge.") }
+        let cell = view.cellRect(col: 0, row: mark.row)
+        let badge = NSPoint(x: cell.minX / 2, y: cell.midY)
+        guard view.view(view, stringForToolTip: 0, point: badge, userData: nil).hasPrefix("Exit 0") else {
+            throw fail("The command gutter lost its status.")
+        }
+        view.appearance = NSAppearance(named: .aqua)
+        try wait(view.screen?.background == 0xfafafb, "Light terminal surface")
+        view.configure(settings: ["term:theme": "custom"], themes: ["custom": ["background": "#242013"]])
+        view.appearance = NSAppearance(named: .darkAqua)
+        try wait(view.screen?.background == 0x242013, "Custom theme across appearance changes")
+        view.configure(settings: [:], themes: [:])
+        try wait(view.screen?.background == 0x121215, "Dark terminal surface")
         let selectedRow = row("中文")!
         view.mouseDown(with: pointer(.leftMouseDown, 0, selectedRow))
         view.mouseDragged(with: pointer(.leftMouseDragged, 4, selectedRow))

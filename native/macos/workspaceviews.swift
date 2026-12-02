@@ -33,69 +33,154 @@ final class BlockPane: NSView {
     var lifecycle: NativeBlockLifecycle? { body as? NativeBlockLifecycle }
     var terminal: TerminalView? { body as? TerminalView }
     var meta: [String: Any] { object["meta"] as? [String: Any] ?? [:] }
+    private var kind: String { meta["view"] as? String ?? "" }
     var title: String {
-        if let terminal { return terminal.tabTitle }
-        if let path = meta["file"] as? String { return (path as NSString).lastPathComponent }
-        if let url = meta["url"] as? String, let host = URL(string: url)?.host { return host }
-        return (meta["view"] as? String ?? "Block").capitalized
+        switch kind {
+        case "host", "processviewer", "sysinfo": return "Host"
+        case "preview", "codeeditor":
+            if let path = meta["file"] as? String, !path.isEmpty {
+                return (path as NSString).lastPathComponent
+            }
+            return kind == "preview" ? "Files" : "Editor"
+        case "web", "webview":
+            if let url = meta["url"] as? String, let name = URL(string: url)?.host, !name.isEmpty { return name }
+            return "Browser"
+        case "waveconfig": return "Settings"
+        case "vdom": return "App"
+        default:
+            if let terminal, !terminal.tabTitle.isEmpty { return terminal.tabTitle }
+            return kind.isEmpty || kind == "term" ? "Terminal" : kind.capitalized
+        }
+    }
+    var symbol: String {
+        switch kind {
+        case "host", "processviewer", "sysinfo": return "server.rack"
+        case "preview": return "folder"
+        case "codeeditor": return "doc.text"
+        case "web", "webview": return "globe"
+        case "waveconfig": return "gearshape"
+        case "vdom": return "square.stack"
+        default: return "terminal"
+        }
+    }
+    fileprivate var context: String {
+        let remote = blockConnection(object)
+        if let terminal {
+            let directory = terminal.cwd
+            let localPath = (directory as NSString).abbreviatingWithTildeInPath
+            return remote.isEmpty ? localPath : remote + "  ·  " + directory
+        }
+        if !remote.isEmpty { return remote }
+        return ["host", "sysinfo", "processviewer"].contains(kind) ? "Local" : ""
     }
     var bordered = false { didSet { needsLayout = true; needsDisplay = true } }
-    var focused = false { didSet { if oldValue != focused { needsDisplay = true } } }
-    private let grip = PaneGrip(labelWithString: "")
+    var focused = false { didSet { if oldValue != focused { needsDisplay = true; grip.needsDisplay = true } } }
+    private let grip = PaneGrip()
+    private let split = ChromeButton("rectangle.split.2x1", "Split Right (⌘D)")
+    private let zoom = ChromeButton("arrow.up.left.and.arrow.down.right", "Zoom Block (⌘M)")
+    private let more = ChromeButton("ellipsis", "Block Actions")
+    private let close = ChromeButton("xmark", "Close Block (⌘W)")
     private var dropEdge: String? { didSet { if oldValue != dropEdge { needsDisplay = true } } }
     var move: ((String, String) -> Void)?
+    private var header: CGFloat { min(32, max(0, bounds.height - 30)) }
 
     init(id: String, object: [String: Any], body: NSView) {
         self.id = id
         self.object = object
         self.body = body
         super.init(frame: body.frame)
+        wantsLayer = true
+        layer?.cornerRadius = 9
+        layer?.masksToBounds = true
         addSubview(body)
-        grip.font = .systemFont(ofSize: 11, weight: .medium)
-        grip.lineBreakMode = .byTruncatingTail
-        grip.toolTip = "Drag to a pane edge to split, or its center to swap"
-        grip.isHidden = true
         addSubview(grip)
+        for button in [split, zoom, more, close] {
+            addSubview(button)
+            button.symbolSize = button === close ? 10 : 11
+        }
+        split.invoke = { [weak self] in self?.run("split-right") }
+        zoom.invoke = { [weak self] in self?.run("zoom") }
+        close.invoke = { [weak self] in self?.run("close-block") }
+        more.invoke = { [weak self] in self?.showActions() }
         registerForDraggedTypes([PaneGrip.type])
     }
     required init?(coder: NSCoder) { nil }
+
+    private func run(_ action: String) {
+        guard let host = (window as? WorkspaceWindow)?.host else { return }
+        host.action?("focus-pane", id)
+        focus()
+        host.action?(action, id)
+    }
+    private func showActions() {
+        let menu = NSMenu()
+        var commands = [("Split Right", "split-right"), ("Split Down", "split-down")]
+        if bordered || (window as? WorkspaceWindow)?.active?.layout.zoomedID != nil {
+            commands.append(("Toggle Zoom", "zoom"))
+        }
+        if terminal != nil {
+            commands += [("Reconnect", "reconnect"), ("Search…", "search"), ("Command History", "history"),
+                         ("Multi-input", "multi-input"), ("Files", "files"), ("Host", "host")]
+        }
+        commands.append(("Close Block", "close-block"))
+        for (label, action) in commands {
+            let item = menu.addItem(withTitle: label, action: #selector(chooseAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = action
+        }
+        more.show(menu)
+    }
+    @objc private func chooseAction(_ item: NSMenuItem) {
+        if let action = item.representedObject as? String { run(action) }
+    }
+
     override func layout() {
         super.layout()
-        let inset: CGFloat = bordered ? 2 : 0
-        let header: CGFloat = bordered ? 21 : 0
-        grip.isHidden = !bordered
-        grip.frame = NSRect(x: 8, y: bounds.height - 19, width: max(0, bounds.width - 16), height: 16)
+        let expanded = (window as? WorkspaceWindow)?.active?.layout.zoomedID != nil
+        zoom.symbol = expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+        zoom.describe(expanded ? "Restore Layout (⌘M)" : "Zoom Block (⌘M)")
+        var x = bounds.width - 5
+        for (button, visible) in [(close, bounds.width >= 155), (zoom, (bordered || expanded) && bounds.width >= 210),
+                                  (more, bounds.width >= 60), (split, bounds.width >= 380)] {
+            button.isHidden = !visible || header < 24
+            if button.isHidden { continue }
+            x -= 25
+            button.frame = NSRect(x: x, y: bounds.height - header / 2 - 12, width: 24, height: 24)
+        }
+        grip.isHidden = header < 24
+        grip.frame = NSRect(x: 1, y: bounds.height - header, width: max(0, x - 6), height: header)
         updateTitle()
-        layoutContent(NSRect(x: inset, y: inset, width: max(0, bounds.width - 2 * inset),
-                            height: max(0, bounds.height - 2 * inset - header)))
+        layoutContent(NSRect(x: 1, y: 1, width: max(0, bounds.width - 2), height: max(0, bounds.height - header - 2)))
     }
     func updateTitle() {
-        guard bordered else { return }
-        let broadcasting = terminal?.inputPeers != nil
-        grip.textColor = broadcasting ? .systemOrange : .labelColor
-        grip.stringValue = (broadcasting ? "⠿  Multi-input · " : "⠿  ") + title
+        let label = title + (context.isEmpty ? "" : " · " + context)
+        grip.toolTip = label + "\nDrag to move or swap this block"
+        grip.setAccessibilityLabel(label)
+        grip.needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard bordered else { return }
-        NSColor.windowBackgroundColor.setFill()
+        Chrome.panel.setFill()
         dirtyRect.fill()
-        if focused || dropEdge == "center" {
-            NSColor.controlAccentColor.setStroke()
-            let path = NSBezierPath(rect: bounds.insetBy(dx: 1, dy: 1))
-            path.lineWidth = 2
-            path.stroke()
-        }
+        let active = (focused && bordered) || dropEdge == "center"
+        layer?.borderWidth = 1
+        layer?.borderColor = (active ? Chrome.accent : Chrome.line).cgColor
+        Chrome.raised.setFill()
+        NSRect(x: 0, y: bounds.height - header, width: bounds.width, height: header).fill()
+        Chrome.line.withAlphaComponent(0.65).setFill()
+        NSRect(x: 0, y: bounds.height - header - 1, width: bounds.width, height: 1).fill()
         if let edge = dropEdge, edge != "center" {
             let edges: [String: CGRectEdge] = ["left": .minXEdge, "right": .maxXEdge, "up": .maxYEdge, "down": .minYEdge]
-            NSColor.controlAccentColor.setFill()
-            bounds.divided(atDistance: 2, from: edges[edge] ?? .minXEdge).slice.fill()
+            Chrome.accent.setFill()
+            bounds.divided(atDistance: 3, from: edges[edge] ?? .minXEdge).slice.fill()
+            layer?.borderColor = Chrome.accent.cgColor
         }
     }
+    override var acceptsFirstResponder: Bool { true }
     func focus() {
         if let inlineApp { inlineApp.view.focus() }
         else if let lifecycle { lifecycle.focus() }
-        else { window?.makeFirstResponder(body) }
+        else { window?.makeFirstResponder(body.acceptsFirstResponder ? body : self) }
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
@@ -119,8 +204,28 @@ final class BlockPane: NSView {
     }
 }
 
-private final class PaneGrip: NSTextField, NSDraggingSource {
+private final class PaneGrip: NSView, NSDraggingSource {
     static let type = NSPasteboard.PasteboardType("dev.ry3ng.genieterm.pane")
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let pane = superview as? BlockPane else { return }
+        let multi = pane.terminal?.inputPeers != nil
+        let tint = multi ? NSColor.systemOrange : (pane.focused ? Chrome.accent : Chrome.secondary)
+        let y = bounds.midY
+        Chrome.symbol(multi ? "dot.radiowaves.left.and.right" : pane.symbol, tint, x: 18, y: y)
+        let context = pane.context
+        let title = multi ? "Multi-input · " + pane.title : pane.title
+        let available = bounds.width - 32
+        let extra = context.isEmpty || available < 124 ? 0 : min(100, available * 0.38)
+        let width = Chrome.label(title, multi ? tint : Chrome.text, x: 32, y: y,
+                                 width: available - extra, weight: .semibold)
+        if extra > 0 {
+            let icon = blockConnection(pane.object).isEmpty ? (pane.terminal == nil ? "desktopcomputer" : "folder") : "arrow.left.arrow.right"
+            Chrome.symbol(icon, Chrome.secondary, x: 32 + width + 17, y: y, size: 10)
+            Chrome.label(context, Chrome.secondary, x: 32 + width + 29, y: y, width: available - width - 29,
+                         size: 11.5, weight: .regular, truncation: .byTruncatingMiddle)
+        }
+    }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
     override func mouseDown(with event: NSEvent) { (superview as? BlockPane)?.focus() }
     override func mouseDragged(with event: NSEvent) {
@@ -203,9 +308,12 @@ final class WorkspaceWindow: NSWindow {
         self.workspaceID = workspaceID
         let area = NSRect(x: 0, y: 0, width: 1050, height: 680)
         host = WorkspaceHost(frame: area)
-        super.init(contentRect: area, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        super.init(contentRect: area, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                    backing: .buffered, defer: false)
         title = "GenieTerm Native"
+        titleVisibility = .hidden
+        titlebarAppearsTransparent = true
+        backgroundColor = Chrome.canvas
         isReleasedWhenClosed = false
         minSize = NSSize(width: 380, height: 220)
         tabbingMode = .disallowed
@@ -226,6 +334,11 @@ final class WorkspaceWindow: NSWindow {
             for pane in tab.panes.values where pane.window === self &&
                 pane.bounds.contains(pane.convert(event.locationInWindow, from: nil)) {
                 if pane.id != tab.focusedPane?.id { host.action?("focus-pane", pane.id) }
+                // A read-only chart doesn't become first responder on click.
+                // Never leave typing routed to a different terminal behind it.
+                if let terminal = firstResponder as? TerminalView, pane.terminal !== terminal {
+                    makeFirstResponder(pane)
+                }
                 break
             }
         }
@@ -251,24 +364,27 @@ final class WorkspaceWindow: NSWindow {
 final class WorkspaceHost: NSView {
     var action: ((String, String) -> Void)?
     var reorder: ((String, String) -> Void)?
-    private let workspaces = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let segments = TabStrip()
-    private let tabPicker = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let add = NSButton(title: "+", target: nil, action: nil)
-    private let tools = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let workspaces = WorkspaceButton("square.stack.3d.up.fill", "Workspace")
+    private let workspaceMenu = NSMenu()
+    private let tabs = NSScrollView()
+    private let document = TabDocument()
+    private var buttons = [TabButton]()
+    private let allTabs = ChromeButton("chevron.down", "All Tabs")
+    private let add = ChromeButton("plus", "New Tab (⌘T)")
+    private let tools = ChromeButton("ellipsis", "Tools")
+    private var shortcuts: [ChromeButton] = []
     private var shown: NSView?
-    private var tabIDs = [String]()
-    private var sidebar: TabSidebar?
-    private var gap: CGFloat = 3
+    private var selected = ""
+    private var reveal = false
+    private var sidebar = false
+    private var gap: CGFloat = 6
     private static var icon = "default"
     var hidesBar = false { didSet { if hidesBar != oldValue { needsLayout = true } } }
+    private var fullScreen: Bool { window?.styleMask.contains(.fullScreen) == true }
+    private var topHeight: CGFloat { hidesBar ? (fullScreen ? 6 : 32) : 36 }
     var paneFrame: NSRect {
-        if hidesBar { return bounds }
-        if sidebar != nil {
-            let width = min(200, max(136, floor(bounds.width / 4)))
-            return NSRect(x: width, y: 0, width: max(0, bounds.width - width), height: bounds.height)
-        }
-        return NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - 36))
+        let left: CGFloat = !hidesBar && sidebar ? min(206, max(134, floor(bounds.width / 4))) : 6
+        return NSRect(x: left, y: 6, width: max(0, bounds.width - left - 6), height: max(0, bounds.height - topHeight - 6))
     }
 
     static func setIcon(_ settings: ToolData) {
@@ -283,121 +399,166 @@ final class WorkspaceHost: NSView {
 
     func configure(_ settings: ToolData) {
         hidesBar = settings["app:hidetabbar"] as? Bool == true
-        gap = CGFloat(max(0, min(32, settings["window:tilegapsize"] as? Int ?? 3)))
+        gap = CGFloat(max(0, min(32, settings["window:tilegapsize"] as? Int ?? 6)))
         (shown as? PaneSplit)?.setGap(gap)
-        let left = settings["app:tabbar"] as? String == "left" && !hidesBar
-        if left && sidebar == nil {
-            let list = TabSidebar(frame: .zero)
-            list.open = { [weak self] in self?.action?("tab", $0) }
-            list.move = { [weak self] in self?.reorder?($0, $1) }
-            list.update(ids: tabIDs, titles: tabPicker.itemTitles, selected: tabPicker.indexOfSelectedItem)
-            addSubview(list)
-            sidebar = list
-        } else if !left {
-            sidebar?.removeFromSuperview()
-            sidebar = nil
-        }
+        sidebar = settings["app:tabbar"] as? String == "left"
+        reveal = true
         needsLayout = true
     }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        for control in [workspaces, segments, tabPicker, add, tools] as [NSControl] {
-            control.target = self
-            addSubview(control)
+        tabs.drawsBackground = false
+        tabs.automaticallyAdjustsContentInsets = false
+        tabs.documentView = document
+        tabs.setAccessibilityLabel("Tabs")
+        addSubview(tabs)
+        add.invoke = { [weak self] in self?.action?("new-tab", "") }
+        tools.invoke = { [weak self] in self?.showTools() }
+        allTabs.invoke = { [weak self] in self?.showTabs() }
+        allTabs.symbolSize = 10
+        workspaces.invoke = { [weak self] in
+            if let self { self.workspaces.show(self.workspaceMenu) }
         }
-        segments.segmentDistribution = .fillEqually
-        segments.segmentStyle = .rounded
-        segments.trackingMode = .selectOne
-        segments.action = #selector(selectSegment(_:))
-        segments.reorder = { [weak self] from, to in
-            guard let self, self.tabIDs.indices.contains(from), self.tabIDs.indices.contains(to) else { return }
-            self.reorder?(self.tabIDs[from], self.tabIDs[to])
+        for (symbol, label, command) in [
+            ("gearshape", "Settings (⌘,)", "settings"), ("magnifyingglass", "Command Palette (⇧⌘P)", "palette"),
+            ("clock.arrow.circlepath", "Command History", "history"), ("folder", "Files", "files"),
+            ("server.rack", "Host Monitor", "host"), ("network", "Connect to SSH", "ssh")
+        ] {
+            let button = ChromeButton(symbol, label)
+            button.invoke = { [weak self] in self?.action?(command, "") }
+            shortcuts.append(button)
         }
-        segments.setAccessibilityLabel("Tabs")
-        tabPicker.setAccessibilityLabel("Tabs")
-        tabPicker.action = #selector(selectTab(_:))
-        workspaces.setAccessibilityLabel("Workspace")
-        workspaces.action = #selector(selectWorkspace(_:))
-        add.action = #selector(newTab(_:))
-        add.toolTip = "New Tab (⌘T)"
-        add.setAccessibilityLabel("New Tab")
-        add.bezelStyle = .rounded
-        tools.addItem(withTitle: "Tools")
-        for (title, action) in [("New Terminal", "terminal"), ("Split Right", "split-right"), ("Split Down", "split-down"),
-                                ("Files", "files"), ("Editor", "editor"), ("Browser", "browser"), ("Host", "host"),
-                                ("Connect to SSH…", "ssh"), ("AI", "ai"), ("History", "history"), ("Sessions", "sessions"),
-                                ("Command Palette…", "palette"), ("Settings…", "settings"), ("Quick Start", "help")] {
-            tools.addItem(withTitle: title)
-            tools.lastItem?.representedObject = action
-        }
-        tools.action = #selector(openTool(_:))
+        for button in [workspaces, add, allTabs, tools] + shortcuts { addSubview(button) }
     }
 
     required init?(coder: NSCoder) { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        Chrome.canvas.setFill()
+        dirtyRect.fill()
+    }
+    override var mouseDownCanMoveWindow: Bool { true }
 
     override func layout() {
         super.layout()
         let area = paneFrame
         if shown?.frame != area { shown?.frame = area }
-        workspaces.isHidden = hidesBar
-        add.isHidden = hidesBar
-        tools.isHidden = hidesBar
-        if let sidebar {
-            segments.isHidden = true
-            tabPicker.isHidden = true
-            workspaces.frame = NSRect(x: 6, y: bounds.height - 31, width: area.minX - 12, height: 26)
-            sidebar.frame = NSRect(x: 2, y: 36, width: area.minX - 4, height: max(0, bounds.height - 72))
-            add.frame = NSRect(x: 6, y: 5, width: 38, height: 26)
-            tools.frame = NSRect(x: 46, y: 5, width: area.minX - 52, height: 26)
-            return
+        for view in subviews where view !== shown { view.isHidden = hidesBar }
+        guard !hidesBar else { return }
+
+        let y = bounds.height - 31.5
+        let left: CGFloat = fullScreen ? 7 : 80
+        let count = bounds.width >= 800 ? shortcuts.count : (bounds.width >= 580 ? 2 : 0)
+        var right = bounds.width - 8
+        for (i, button) in ([tools] + shortcuts).enumerated() {
+            button.isHidden = i > count
+            if button.isHidden { continue }
+            right -= 32
+            button.frame = NSRect(x: right, y: y, width: 30, height: 29)
         }
-        let y = area.maxY + 5
-        let workspaceWidth = min(175, floor(bounds.width * 0.27))
-        workspaces.frame = NSRect(x: 7, y: y, width: workspaceWidth, height: 26)
-        let tabs = NSRect(x: workspaceWidth + 12, y: y, width: max(0, bounds.width - workspaceWidth - 146), height: 26)
-        let narrow = tabs.width < CGFloat(tabIDs.count) * 68
-        segments.isHidden = hidesBar || narrow
-        tabPicker.isHidden = hidesBar || !narrow
-        segments.frame = tabs
-        tabPicker.frame = tabs
-        add.frame = NSRect(x: tabs.maxX + 4, y: y, width: 38, height: 26)
-        tools.frame = NSRect(x: tabs.maxX + 45, y: y, width: 81, height: 26)
+        let nameWidth = (workspaces.name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]).width
+        let pickerWidth: CGFloat = bounds.width < 525 ? 44 : min(172, ceil(nameWidth) + 54)
+        workspaces.frame = NSRect(x: left, y: y, width: pickerWidth, height: 29)
+        let x = workspaces.frame.maxX + 6
+        let oldSize = tabs.frame.size
+        if sidebar {
+            tabs.frame = NSRect(x: 6, y: 6, width: area.minX - 12, height: area.height)
+            document.frame = NSRect(x: 0, y: 0, width: tabs.bounds.width, height: CGFloat(buttons.count) * 34)
+            for (i, button) in buttons.enumerated() {
+                button.frame = NSRect(x: 0, y: i * 34, width: Int(tabs.bounds.width), height: 31)
+            }
+            add.frame = NSRect(x: x, y: y, width: 30, height: 29)
+            allTabs.isHidden = true
+        } else {
+            // Bound tab width even in an almost empty window. Overflow remains
+            // scrollable by trackpad and reachable through the All Tabs menu.
+            let n = CGFloat(max(1, buttons.count))
+            let space = max(0, right - x - 48)
+            let overflow = space < n * 114
+            let step = min(184, max(114, floor(space / n)))
+            tabs.frame = NSRect(x: x, y: y, width: min(n * step, max(0, space - (overflow ? 28 : 0))), height: 29)
+            document.frame = NSRect(x: 0, y: 0, width: step * n, height: 29)
+            for (i, button) in buttons.enumerated() {
+                button.frame = NSRect(x: CGFloat(i) * step, y: 0, width: step - 4, height: 29)
+            }
+            allTabs.isHidden = !overflow
+            allTabs.frame = NSRect(x: tabs.frame.maxX, y: y, width: 28, height: 29)
+            add.frame = NSRect(x: overflow ? allTabs.frame.maxX : tabs.frame.maxX, y: y, width: 30, height: 29)
+        }
+        if reveal || oldSize != tabs.frame.size, let button = buttons.first(where: { $0.id == selected }) {
+            document.scrollToVisible(button.frame)
+            reveal = false
+        }
+    }
+
+    private func item(_ menu: NSMenu, _ label: String, _ command: String, _ value: String = "", active: Bool = false) {
+        let item = menu.addItem(withTitle: label, action: #selector(menuAction(_:)), keyEquivalent: "")
+        item.target = self
+        item.identifier = NSUserInterfaceItemIdentifier(command)
+        item.representedObject = value
+        item.state = active ? .on : .off
+    }
+    @objc private func menuAction(_ item: NSMenuItem) {
+        if let command = item.identifier?.rawValue { action?(command, item.representedObject as? String ?? "") }
     }
 
     func updateWorkspaces(_ entries: [(String, String)], activeID: String) {
-        workspaces.removeAllItems()
+        workspaceMenu.removeAllItems()
         for (id, name) in entries {
-            let item = NSMenuItem(title: name, action: nil, keyEquivalent: "")
-            item.representedObject = id
-            workspaces.menu?.addItem(item)
-            if id == activeID { workspaces.select(item) }
+            item(workspaceMenu, name, "workspace", id, active: id == activeID)
+            if id == activeID {
+                workspaces.name = name
+                workspaces.describe("Workspace · " + name)
+                workspaces.needsDisplay = true
+            }
         }
-        workspaces.menu?.addItem(.separator())
+        workspaceMenu.addItem(.separator())
         for (label, command) in [("New Workspace…", "new-workspace"), ("Rename…", "rename-workspace"),
                                  ("Move Earlier", "workspace-earlier"), ("Move Later", "workspace-later"),
                                  ("Delete Workspace…", "delete-workspace")] {
-            let item = NSMenuItem(title: label, action: nil, keyEquivalent: "")
-            item.identifier = NSUserInterfaceItemIdentifier(command)
-            workspaces.menu?.addItem(item)
-        }
-    }
-
-    func updateTabs(ids: [String], titles: [String], selected: String) {
-        tabIDs = ids
-        segments.segmentCount = ids.count
-        tabPicker.removeAllItems()
-        for (index, title) in titles.enumerated() {
-            segments.setLabel(title, forSegment: index)
-            segments.setToolTip(title, forSegment: index)
-            tabPicker.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
-        }
-        if let index = ids.firstIndex(of: selected) {
-            segments.selectedSegment = index
-            tabPicker.selectItem(at: index)
-            sidebar?.update(ids: ids, titles: titles, selected: index)
+            item(workspaceMenu, label, command)
         }
         needsLayout = true
+    }
+
+    private func showTools() {
+        let menu = NSMenu()
+        for (label, command) in [("New Terminal", "terminal"), ("Split Right", "split-right"), ("Split Down", "split-down"),
+                                 ("Files", "files"), ("Editor", "editor"), ("Browser", "browser"), ("Host", "host"),
+                                 ("Connect to SSH…", "ssh"), ("AI", "ai"), ("History", "history"), ("Sessions", "sessions"),
+                                 ("Command Palette…", "palette"), ("Settings…", "settings"), ("Quick Start", "help")] {
+            if ["files", "ssh", "palette"].contains(command) { menu.addItem(.separator()) }
+            item(menu, label, command)
+        }
+        tools.show(menu)
+    }
+
+    private func showTabs() {
+        let menu = NSMenu()
+        for button in buttons { item(menu, button.name, "tab", button.id, active: selected == button.id) }
+        allTabs.show(menu)
+    }
+
+    func updateTabs(ids: [String], titles: [String], selected: String, symbols: [String] = []) {
+        if buttons.map(\.id) != ids {
+            for button in buttons { button.removeFromSuperview() }
+            buttons = ids.map { id in
+                let button = TabButton(id)
+                button.invoke = { [weak self] in self?.action?("tab", id) }
+                button.rename = { [weak self] in self?.action?("rename-tab", id) }
+                button.close.invoke = { [weak self] in self?.action?("close-tab", id) }
+                button.move = { [weak self] target in self?.reorder?(id, target) }
+                document.addSubview(button)
+                return button
+            }
+            reveal = true
+        }
+        for (i, button) in buttons.enumerated() {
+            button.update(titles[i], symbol: symbols.indices.contains(i) ? symbols[i] : "terminal", active: button.id == selected)
+        }
+        if self.selected != selected { reveal = true }
+        self.selected = selected
+        if reveal { needsLayout = true }
     }
 
     func show(_ tab: WorkspaceTab) {
@@ -417,119 +578,88 @@ final class WorkspaceHost: NSView {
         tab.focusedPane?.focus()
     }
 
-    @objc private func selectWorkspace(_ sender: NSPopUpButton) {
-        if let id = sender.selectedItem?.representedObject as? String { action?("workspace", id) }
-        else if let command = sender.selectedItem?.identifier?.rawValue { action?(command, "") }
-    }
-    @objc private func selectSegment(_ sender: NSSegmentedControl) { action?("tab", tabIDs[sender.selectedSegment]) }
-    @objc private func selectTab(_ sender: NSPopUpButton) { action?("tab", tabIDs[sender.indexOfSelectedItem]) }
-    @objc private func newTab(_ sender: Any?) { action?("new-tab", "") }
-    @objc private func openTool(_ sender: NSPopUpButton) {
-        if let name = sender.selectedItem?.representedObject as? String { action?(name, "") }
+}
+
+private final class WorkspaceButton: ChromeButton {
+    var name = "Workspace"
+    override func draw(_ dirtyRect: NSRect) {
+        if hovered {
+            Chrome.hover.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+        }
+        Chrome.symbol(symbol, Chrome.accent, x: 15, y: bounds.midY, size: 14)
+        Chrome.label(name, Chrome.text, x: 29, y: bounds.midY, width: bounds.width - 51, weight: .semibold)
+        Chrome.symbol("chevron.down", Chrome.secondary, x: bounds.maxX - 13, y: bounds.midY, size: 9)
     }
 }
 
-private final class TabSidebar: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
-    private let table = NSTableView()
-    private let type = NSPasteboard.PasteboardType("dev.ry3ng.genieterm.tab")
-    private var ids = [String]()
-    private var titles = [String]()
-    private var updating = false
-    var open: ((String) -> Void)?
-    var move: ((String, String) -> Void)?
+private final class TabDocument: NSView {
+    override var isFlipped: Bool { true }
+}
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        table.headerView = nil
-        table.style = .sourceList
-        table.rowHeight = 28
-        table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Tab")))
-        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        table.delegate = self
-        table.dataSource = self
-        table.setAccessibilityLabel("Tabs")
-        table.registerForDraggedTypes([type])
-        table.setDraggingSourceOperationMask(.move, forLocal: true)
-        table.allowsEmptySelection = false
-        documentView = table
-        hasVerticalScroller = true
-        autohidesScrollers = true
+private final class TabButton: ChromeButton {
+    let id: String
+    let close = ChromeButton("xmark", "Close Tab")
+    var rename: (() -> Void)?
+    var move: ((String) -> Void)?
+    private(set) var name = ""
+    private var active = false
+    private weak var destination: TabButton?
+    private var dropTarget = false { didSet { needsDisplay = true } }
+
+    init(_ id: String) {
+        self.id = id
+        super.init("terminal", "Tab")
+        close.symbolSize = 9
+        addSubview(close)
     }
-
     required init?(coder: NSCoder) { nil }
 
-    func update(ids: [String], titles: [String], selected: Int) {
-        updating = true
-        let changed = self.ids != ids || selected != table.selectedRow
-        self.ids = ids
-        self.titles = titles
-        table.reloadData()
-        if ids.indices.contains(selected) {
-            table.selectRowIndexes(IndexSet(integer: selected), byExtendingSelection: false)
-            if changed { table.scrollRowToVisible(selected) }
+    func update(_ name: String, symbol: String, active: Bool) {
+        guard self.name != name || self.symbol != symbol || self.active != active else { return }
+        self.name = name
+        self.symbol = symbol
+        self.active = active
+        describe(name)
+        setAccessibilitySelected(active)
+        close.isHidden = !active
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        close.frame = NSRect(x: bounds.maxX - 25, y: floor(bounds.midY - 10), width: 20, height: 20)
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
+        if active || hovered || dropTarget {
+            (active ? Chrome.raised : Chrome.hover.withAlphaComponent(0.6)).setFill()
+            path.fill()
+            (dropTarget ? Chrome.accent : Chrome.line).setStroke()
+            path.stroke()
         }
-        updating = false
+        Chrome.symbol(symbol, active ? Chrome.accent : Chrome.secondary, x: 16, y: bounds.midY, size: 11.5)
+        Chrome.label(name, active || hovered ? Chrome.text : Chrome.secondary, x: 30, y: bounds.midY,
+                     width: bounds.width - (active ? 57 : 38), weight: active ? .semibold : .medium)
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { ids.count }
-
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let label = NSTextField(labelWithString: titles[row])
-        label.lineBreakMode = .byTruncatingTail
-        label.toolTip = titles[row]
-        return label
-    }
-
-    func tableViewSelectionDidChange(_ notification: Notification) {
-        if !updating && ids.indices.contains(table.selectedRow) { open?(ids[table.selectedRow]) }
-    }
-
-    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        let item = NSPasteboardItem()
-        item.setString(ids[row], forType: type)
-        return item
-    }
-
-    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
-                   proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
-        return operation == .above && info.draggingSource as? NSTableView === table ? .move : []
-    }
-
-    func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
-                   dropOperation operation: NSTableView.DropOperation) -> Bool {
-        guard let id = info.draggingPasteboard.string(forType: type), let index = ids.firstIndex(of: id) else { return false }
-        let destination = row > index ? row - 1 : row
-        guard ids.indices.contains(destination), destination != index else { return false }
-        move?(id, ids[destination])
-        return true
-    }
-}
-
-private final class TabStrip: NSSegmentedControl {
-    var reorder: ((Int, Int) -> Void)?
-    private var pressed: Int?
-    private var previous = -1
-
-    private func segment(_ event: NSEvent) -> Int {
-        let point = convert(event.locationInWindow, from: nil)
-        return min(segmentCount - 1, max(0, Int(point.x * CGFloat(segmentCount) / max(1, bounds.width))))
-    }
-    override func mouseDown(with event: NSEvent) {
-        guard segmentCount > 0 else { return }
-        previous = selectedSegment
-        pressed = segment(event)
-        selectedSegment = segment(event)
-    }
+    override func mouseDown(with event: NSEvent) { }
     override func mouseDragged(with event: NSEvent) {
-        if pressed != nil { selectedSegment = segment(event) }
+        autoscroll(with: event)
+        destination?.dropTarget = false
+        destination = superview?.subviews.compactMap { $0 as? TabButton }.first {
+            $0 !== self && $0.bounds.contains($0.convert(event.locationInWindow, from: nil))
+        }
+        destination?.dropTarget = true
     }
     override func mouseUp(with event: NSEvent) {
-        guard let start = pressed else { return }
-        pressed = nil
-        let end = segment(event)
-        selectedSegment = min(previous, segmentCount - 1)
-        guard bounds.contains(convert(event.locationInWindow, from: nil)), start < segmentCount else { return }
-        if start == end { selectedSegment = end; sendAction(action, to: target) }
-        else { reorder?(start, end) }
+        if let target = destination {
+            destination = nil
+            target.dropTarget = false
+            if target.bounds.contains(target.convert(event.locationInWindow, from: nil)) { move?(target.id) }
+        } else if bounds.contains(convert(event.locationInWindow, from: nil)) {
+            if active && event.clickCount == 2 { rename?() }
+            else if !active { invoke?() }
+        }
     }
 }

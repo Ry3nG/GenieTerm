@@ -151,7 +151,7 @@ func makeToolView(client: WaveClient, block: ToolData, open: @escaping (ToolData
     let ctx = ToolContext(client: client, terminal: nil, block: block, open: open)
     switch ctx.meta["view"] as? String {
     case "host", "processviewer", "sysinfo":
-        return NSHostingView(rootView: HostPane(ctx: ctx).padding(10))
+        return NSHostingView(rootView: HostPane(ctx: ctx))
     case "waveconfig":
         return NSHostingView(rootView: NativeSettings(ctx: ctx).padding())
     case "vdom":

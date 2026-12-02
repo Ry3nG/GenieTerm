@@ -272,7 +272,11 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
             let title = tabs[id]?.focusedPane?.title ?? "Terminal"
             return name.range(of: "^T[0-9]+$", options: .regularExpression) != nil ? name + "  " + title : name
         }
-        window.host.updateTabs(ids: window.tabIDs, titles: labels, selected: tab.id)
+        let symbols = window.tabIDs.map { id -> String in
+            guard let item = tabs[id] else { return "terminal" }
+            return item.panes.count > 1 ? "rectangle.split.2x1" : item.focusedPane?.symbol ?? "terminal"
+        }
+        window.host.updateTabs(ids: window.tabIDs, titles: labels, selected: tab.id, symbols: symbols)
     }
 
     func tabName(_ tab: WorkspaceTab) -> String { names[tab.id] ?? "Tab" }
@@ -382,6 +386,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         }
         if let terminal = pane.terminal { configure(terminal, meta: pane.meta) }
         pane.lifecycle?.updateBlock(object)
+        pane.updateTitle()
     }
 
     private func applyAppearance() {

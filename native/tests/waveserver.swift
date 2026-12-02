@@ -43,11 +43,19 @@ func testWaveServer(client: WaveClient) async throws {
     guard String(decoding: file.bytes, as: UTF8.self).contains("native-中文") else {
         throw WaveError("The Go store missed the last PTY output.")
     }
+    // An inline menu erases its own row. Restoring straight into a narrower
+    // pane would wrap the menu before that erase and leave stale text behind.
+    let menu = "transient menu" + String(repeating: " ", count: 76) + "\r\u{1b}[2Kredraw-done"
+    try await append(menu)
+    try await waitFor("redraw-done")
     terminal.close()
-    gt_reset(page, 91, 32)
-    terminal = WaveTerminal(client: client, tabID: tabID, blockID: blockID, terminal: page, cols: 91, rows: 32)
+    gt_reset(page, 76, 32)
+    terminal = WaveTerminal(client: client, tabID: tabID, blockID: blockID, terminal: page, cols: 76, rows: 32)
     try await terminal.start()
     try await waitFor("native-中文")
+    guard text().contains("redraw-done"), !text().contains("transient menu") else {
+        throw WaveError("Historical output did not reflow after restoring the saved terminal size.")
+    }
     // A cursor query needs a reply from the external Rust engine through controllerinput.
     terminal.input(Data("read -s -d R $'pos?\\e[6n'; printf '%s%s\\n' reply- done\r".utf8))
     try await waitFor("reply-done")

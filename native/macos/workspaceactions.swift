@@ -31,8 +31,10 @@ extension WorkspaceManager {
             if let name = ask("Tab name", current: tabName(tab)) { try await renameTab(name, in: window) }
         case "tab-earlier", "tab-later":
             try await moveTab(in: window, by: command == "tab-earlier" ? -1 : 1)
-        case "close-tab": try await closeTab(in: window)
+        case "close-tab":
+            if value.isEmpty || value == tab.id { try await closeTab(in: window) }
         case "close-block":
+            guard value.isEmpty || value == pane.id else { return }
             if let app = pane.inlineApp {
                 try await closeApp(.inline, id: app.id, in: pane)
                 return

@@ -140,6 +140,7 @@ final class PaneSplit: NSSplitView, NSSplitViewDelegate {
     override var isFlipped: Bool { true }
     private var gap: CGFloat = 3
     override var dividerThickness: CGFloat { gap }
+    override var dividerColor: NSColor { Chrome.canvas }
 
     func setGap(_ value: CGFloat) {
         if gap != value {

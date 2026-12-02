@@ -11,9 +11,9 @@ use super::commands::{Command, CommandTracker};
 use super::Replies;
 
 const FOREGROUND: u32 = 0xe1e4ec;
-const BACKGROUND: u32 = 0x17191f;
+const BACKGROUND: u32 = 0x121215;
 const ANSI: [u32; 16] = [
-    0x181a1f, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf, 0x5c6370,
+    0x24242a, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf, 0x858795,
     0xff858b, 0xb4db91, 0xffda93, 0x82c7ff, 0xe79aff, 0x77d6df, 0xe1e4ec,
 ];
 
@@ -91,6 +91,8 @@ pub struct Cursor {
     pub row: i32,
     pub col: usize,
     pub visible: bool,
+    pub shape: &'static str,
+    pub color: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -210,6 +212,14 @@ pub(super) fn snapshot(
         row,
         col: point.column.0,
         visible: content.cursor.shape != CursorShape::Hidden && (0..rows as i32).contains(&row),
+        shape: match content.cursor.shape {
+            CursorShape::Beam => "bar",
+            CursorShape::Underline => "underline",
+            CursorShape::HollowBlock => "outline",
+            _ => "block",
+        },
+        color: term.colors()[NamedColor::Cursor as usize]
+            .map(|rgb| u32::from(rgb.r) << 16 | u32::from(rgb.g) << 8 | u32::from(rgb.b)),
     };
     let lines = (0..rows)
         .map(|y| {

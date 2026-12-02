@@ -29,8 +29,48 @@ func testTerminalSettings() throws {
 }
 
 @MainActor
+private func testWorkspaceChrome() throws {
+    let pane = BlockPane(id: "host", object: ["meta": ["view": "host", "file": ""]], body: NSView())
+    guard pane.title == "Host" else { throw WaveError("An empty file path hid the Host title.") }
+    let window = WorkspaceWindow(id: "chrome", workspaceID: "1", state: [:])
+    defer { window.close() }
+    let host = window.host
+    window.setFrame(NSRect(x: 0, y: 0, width: 1512, height: 949), display: false)
+    let ids = (1...16).map { "Tab \($0)" }
+    host.updateWorkspaces([("1", "Workspace")], activeID: "1")
+    let two = Array(ids.prefix(2))
+    host.updateTabs(ids: two, titles: two, selected: ids[0])
+    host.layoutSubtreeIfNeeded()
+    guard let strip = host.subviews.first(where: { $0 is NSScrollView }) as? NSScrollView,
+          let list = strip.documentView, list.subviews.count == 2, strip.frame.width < 400 else {
+        throw WaveError("Workspace tabs stretched across the window.")
+    }
+    // Full-size title bars can automatically inset an NSScrollView, moving
+    // its tabs under the panes even though the strip's frame looks correct.
+    for button in list.subviews {
+        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        guard host.superview?.hitTest(point) === button else { throw WaveError("Title bar tab is unreachable.") }
+    }
+    window.setFrame(NSRect(x: 0, y: 0, width: 380, height: 320), display: false)
+    host.updateTabs(ids: ids, titles: ids, selected: ids[15])
+    for position in ["top", "left"] {
+        host.configure(["app:tabbar": position])
+        host.layoutSubtreeIfNeeded()
+        guard let tab = list.subviews.last, strip.documentVisibleRect.contains(tab.frame),
+              let close = tab.subviews.first as? NSButton, !close.isHidden, tab.bounds.contains(close.frame) else {
+            throw WaveError("Active tab or its close button is clipped in \(position) tab bar.")
+        }
+        var target = ""
+        host.action = { action, id in if action == "close-tab" { target = id } }
+        close.performClick(nil)
+        guard target == ids[15] else { throw WaveError("Wrong close-tab target.") }
+    }
+}
+
+@MainActor
 func testWorkspace(client: WaveClient) async throws {
     try testTerminalSettings()
+    try testWorkspaceChrome()
     guard ProcessInfo.processInfo.environment["GENIETERM_NATIVE_HOME"] != nil else {
         throw WaveError("Workspace smoke requires an isolated native profile.")
     }

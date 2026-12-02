@@ -11,6 +11,8 @@ struct ScreenRun: Decodable, Equatable {
 struct ScreenCursor: Decodable, Equatable {
     let row, col: Int
     let visible: Bool
+    let shape: String
+    let color: Int?
 }
 
 struct CommandMark: Decodable, Equatable {
@@ -65,7 +67,7 @@ private struct GridPoint: Comparable {
     }
 }
 
-final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
+final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSViewToolTipOwner {
     private var core: UnsafeMutableRawPointer?
     var suggestions: PromptSuggestions?
     var mirrored: ShellInput?
@@ -85,10 +87,14 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     private var font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
     private var options: [String: Any] = [:]
     private var palette = [UInt32](repeating: .max, count: 18)
+    private var theme = [String: Any]()
+    private var selectionBackground: NSColor?
+    private var cursorColor: NSColor?
     private var scrollback: UInt32 = 2000
     var fontSize: Double { Double(font.pointSize) }
-    private let left: CGFloat = 13
-    private let top: CGFloat = 7
+    private var semantic: Bool { options["term:presentation"] as? String != "classic" }
+    private var left: CGFloat { semantic ? 29 : 12 }
+    private let top: CGFloat = 10
     private lazy var cellWidth = ("M" as NSString).size(withAttributes: [.font: font]).width
     private lazy var cellHeight = ceil(font.ascender - font.descender + font.leading + 1)
     private lazy var fonts = fontFaces()
@@ -104,6 +110,8 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     private var deferredRead = false
     private var blink: Timer?
     private var cursorOff = false
+    private var focused: Bool { window?.isKeyWindow == true && window?.firstResponder === self }
+    private var reportedFocus: Bool?
 
     init(frame: NSRect, clipboard: NSPasteboard = .general) {
         self.clipboard = clipboard
@@ -132,12 +140,12 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     func resumeDisplay() {
         if window?.firstResponder === self { window?.title = windowTitle }
         if deferredRead { scheduleRead() }
-        updateBlink()
+        syncFocus()
     }
 
     private var shouldBlink: Bool {
         options["term:cursorblink"] as? Bool == true && core != nil && screen?.cursor.visible == true &&
-            window?.isKeyWindow == true && window?.firstResponder === self && screen?.exit == nil
+            focused && screen?.exit == nil && !hasMarkedText()
     }
 
     private func updateBlink() {
@@ -169,24 +177,58 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         options = settings
         updateBlink()
         let name = settings["term:theme"] as? String ?? ""
-        let theme = themes[name] as? [String: Any] ?? [:]
+        theme = themes[name] as? [String: Any] ?? [:]
+        updatePalette()
+        setFontSize(settings["term:fontsize"] as? Double ?? 14)
+        resizeGrid()
+        updateGutter()
+        suggestions?.enabled = settings["term:commandcomposer"] as? Bool != false
+        suggestions?.inlineEnabled = settings["commandai:inline"] as? Bool != false
+        if suggestions?.enabled == false { suggestions?.dismiss() }
+        needsDisplay = true
+    }
+
+    private func themeRGB(_ key: String) -> UInt32? {
+        guard let hex = theme[key] as? String, hex.first == "#", [7, 9].contains(hex.count) else { return nil }
+        return UInt32(hex.dropFirst().prefix(6), radix: 16)
+    }
+
+    private func isLight(_ background: Int) -> Bool {
+        let red = (background >> 16) & 255
+        let green = (background >> 8) & 255
+        let blue = background & 255
+        return red * 299 + green * 587 + blue * 114 > 135_000
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updatePalette()
+        needsDisplay = true
+    }
+
+    private func updatePalette() {
+        let lightAppearance = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
+        let light = themeRGB("background").map { isLight(Int($0)) } ?? lightAppearance
+        let lightPalette: [UInt32] = [
+            0x25262c, 0xb13243, 0x207341, 0x936411, 0x225ba6, 0x833fa5, 0x176e81, 0x747683,
+            0x6a6d7b, 0xce3446, 0x16804b, 0xa76900, 0x176cc4, 0x9846bc, 0x047c8d, 0x90929c,
+            0x24252b, 0xfafafb,
+        ]
         let base = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
         let names = base + base.map { "bright" + $0.capitalized } + ["foreground", "background"]
-        let colors = names.map { key -> UInt32 in
-            guard let hex = theme[key] as? String, hex.hasPrefix("#"), hex.count == 7 else { return .max }
-            return UInt32(hex.dropFirst(), radix: 16) ?? .max
+        let colors = names.enumerated().map { index, key in
+            themeRGB(key) ?? (light ? lightPalette[index] : UInt32.max)
         }
-        let limit = UInt32(clamping: settings["term:scrollback"] as? Int ?? 2000)
+        cursorColor = themeRGB("cursor").map { color(Int($0)) }
+        let selection = theme["selectionBackground"] as? String ?? ""
+        let alpha = selection.count == 9 ? CGFloat(Int(selection.suffix(2), radix: 16) ?? 255) / 255 : 1
+        selectionBackground = themeRGB("selectionBackground").map { color(Int($0)).withAlphaComponent(alpha) }
+        let limit = UInt32(clamping: options["term:scrollback"] as? Int ?? 2000)
         if colors != palette || scrollback != limit {
             palette = colors
             scrollback = limit
             if let core { gt_configure(core, limit, colors) }
         }
-        setFontSize(settings["term:fontsize"] as? Double ?? 14)
-        suggestions?.enabled = settings["term:commandcomposer"] as? Bool != false
-        suggestions?.inlineEnabled = settings["commandai:inline"] as? Bool != false
-        if suggestions?.enabled == false { suggestions?.dismiss() }
-        needsDisplay = true
     }
 
     func setFontSize(_ points: Double) {
@@ -200,6 +242,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         cellWidth = ("M" as NSString).size(withAttributes: [.font: font]).width
         cellHeight = ceil(font.ascender - font.descender + font.leading + 1)
         resizeGrid()
+        updateGutter()
         needsDisplay = true
     }
 
@@ -220,6 +263,8 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         core = handle
         requestedCols = cols
         requestedRows = rows
+        updatePalette()
+        gt_configure(handle, scrollback, palette)
         readScreen()
     }
 
@@ -298,7 +343,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     }
 
     private func gridSize() -> (Int, Int) {
-        (min(65535, max(2, Int((bounds.width - left - 5) / cellWidth))),
+        (min(65535, max(2, Int((bounds.width - left - 12) / cellWidth))),
          min(65535, max(2, Int((bounds.height - top * 2) / cellHeight))))
     }
 
@@ -314,7 +359,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         requestedCols = cols
         requestedRows = rows
         clearSelection()
-        gt_resize(core, UInt16(cols), UInt16(rows))
+        if wave?.replayingSavedSize != true { gt_resize(core, UInt16(cols), UInt16(rows)) }
         wave?.resize(cols: UInt16(cols), rows: UInt16(rows))
         needsDisplay = true
     }
@@ -332,7 +377,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     private func readScreen() {
         guard let core else { return }
-        guard let window, !window.isMiniaturized else {
+        guard let window, !window.isMiniaturized, wave?.replayingSavedSize != true else {
             deferredRead = true
             return
         }
@@ -347,10 +392,12 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         }
         let old = screen
         screen = next
-        if old?.cursor != next.cursor { updateBlink() }
+        if old?.cursor != next.cursor || old?.exit != next.exit { updateBlink(); setNeedsDisplay(cursorRect) }
+        if old?.reportfocus != next.reportfocus { syncFocus() }
+        if old?.commands != next.commands { updateGutter() }
         didUpdateInput(old: old, next: next)
         if old?.latest?.text != next.latest?.text || old?.latest?.running != next.latest?.running ||
-            old?.latest?.exitcode != next.latest?.exitcode || old?.exit != next.exit || old == nil {
+            old?.latest?.exitcode != next.latest?.exitcode || old?.exit != next.exit || old?.directory != next.directory {
             if let reason = next.exit {
                 tabTitle = reason.isEmpty ? "Session ended" : reason
                 windowTitle = "GenieTerm Native — " + tabTitle
@@ -410,8 +457,91 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         return value
     }
 
+    private func drawRun(_ run: ScreenRun, row: Int, foreground: NSColor? = nil) {
+        let face = fonts[(run.bold ? 1 : 0) + (run.italic ? 2 : 0)]
+        var attrs: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: foreground ?? color(run.fg), .ligature: 0, .kern: 0]
+        if run.underline { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        if run.strike { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        let rect = cellRect(col: run.col, row: row, width: run.width)
+        (run.text as NSString).draw(at: rect.origin, withAttributes: attrs)
+    }
+
+    private func markerRect(_ row: Int) -> NSRect {
+        NSRect(x: 3, y: rowRect(row).minY, width: left - 4, height: cellHeight)
+    }
+
+    private func drawMarker(_ mark: CommandMark, screen: Screen) {
+        let light = isLight(screen.background)
+        let tint: NSColor
+        let failed = !mark.running && (mark.exitcode ?? 0) != 0
+        if mark.running { tint = color(light ? 0x3a62c8 : 0x96b1ff) }
+        else if failed { tint = color(light ? 0xc73448 : 0xff858f) }
+        else if mark.exitcode == 0 { tint = color(light ? 0x11714b : 0x70d7ad) }
+        else { tint = color(screen.foreground).withAlphaComponent(0.65) }
+        let frame = markerRect(mark.row)
+        if failed {
+            tint.withAlphaComponent(0.085).setFill()
+            NSBezierPath(roundedRect: rowRect(mark.row).insetBy(dx: 5, dy: 0), xRadius: 4, yRadius: 4).fill()
+        }
+        let radius = min(7, (cellHeight - 1) / 2)
+        let point = { (x: CGFloat, y: CGFloat) in NSPoint(x: frame.midX + x * radius, y: frame.midY + y * radius) }
+        let circle = NSBezierPath(ovalIn: NSRect(origin: point(-1, -1), size: NSSize(width: radius * 2, height: radius * 2)))
+        (failed ? tint : tint.withAlphaComponent(0.16)).setFill()
+        circle.fill()
+        let symbol = NSBezierPath()
+        symbol.lineWidth = min(1.6, radius / 4)
+        symbol.lineCapStyle = .round
+        symbol.lineJoinStyle = .round
+        if mark.running {
+            tint.setStroke()
+            circle.stroke()
+            symbol.move(to: point(0, -0.55))
+            symbol.line(to: point(0, 0))
+            symbol.line(to: point(0.36, 0.22))
+        } else if failed {
+            symbol.move(to: point(-0.36, -0.36))
+            symbol.line(to: point(0.36, 0.36))
+            symbol.move(to: point(-0.36, 0.36))
+            symbol.line(to: point(0.36, -0.36))
+        } else if mark.exitcode == 0 {
+            symbol.move(to: point(-0.48, 0))
+            symbol.line(to: point(-0.14, 0.34))
+            symbol.line(to: point(0.48, -0.36))
+        } else {
+            symbol.move(to: point(-0.36, 0))
+            symbol.line(to: point(0.36, 0))
+        }
+        (failed ? color(screen.background) : tint).setStroke()
+        symbol.stroke()
+    }
+
+    private func drawCursor(_ screen: Screen) {
+        let cursor = screen.cursor
+        let tint = cursor.color.map(color) ?? cursorColor ?? color(screen.foreground)
+        let shape = cursor.shape == "block" ? (options["term:cursor"] as? String ?? "block") : cursor.shape
+        let rect = cursorRect
+        if !focused || shape == "outline" {
+            tint.withAlphaComponent(0.52).setStroke()
+            NSBezierPath(rect: rect.insetBy(dx: 0.5, dy: 0.5)).stroke()
+            return
+        }
+        tint.setFill()
+        switch shape {
+        case "bar": NSRect(x: rect.minX, y: rect.minY, width: 2, height: rect.height).fill()
+        case "underline": NSRect(x: rect.minX, y: rect.maxY - 2, width: rect.width, height: 2).fill()
+        default:
+            rect.fill()
+            if let run = screen.lines[cursor.row].first(where: { ($0.col..<($0.col + $0.width)).contains(cursor.col) }) {
+                NSGraphicsContext.saveGraphicsState()
+                rect.clip()
+                drawRun(run, row: cursor.row, foreground: color(screen.background))
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        let background = screen?.background ?? 0x17191f
+        let background = screen?.background ?? (palette[17] == .max ? 0x121215 : Int(palette[17]))
         color(background).setFill()
         dirtyRect.fill()
         guard let screen else { return }
@@ -419,6 +549,11 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         let limit = min(screen.lines.count, Int(ceil((dirtyRect.maxY - top) / cellHeight)))
         guard limit > first else { return }
         let selection = selectedPoints
+        if semantic {
+            for mark in screen.commands where (first..<limit).contains(mark.row) {
+                drawMarker(mark, screen: screen)
+            }
+        }
         for row in first..<limit {
             let runs = screen.lines[row]
             for run in runs where run.bg != background {
@@ -431,37 +566,18 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
                     let lo = anchor == a.row ? a.col : 0
                     let hi = anchor == b.row ? b.col : screen.cols
                     if hi > lo {
-                        NSColor.selectedTextBackgroundColor.withAlphaComponent(0.65).setFill()
+                        let fill = selectionBackground ?? color(isLight(background) ? 0x416ad8 : 0x729dff)
+                            .withAlphaComponent(isLight(background) ? 0.24 : 0.34)
+                        fill.setFill()
                         cellRect(col: lo, row: row, width: hi - lo).fill()
                     }
                 }
             }
-            for run in runs {
-                let face = fonts[(run.bold ? 1 : 0) + (run.italic ? 2 : 0)]
-                var attrs: [NSAttributedString.Key: Any] = [.font: face, .foregroundColor: color(run.fg), .ligature: 0]
-                if run.underline { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-                if run.strike { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-                let rect = cellRect(col: run.col, row: row, width: run.width)
-                (run.text as NSString).draw(at: rect.origin, withAttributes: attrs)
-            }
-        }
-        for mark in screen.commands where options["term:presentation"] as? String != "classic" && (first..<limit).contains(mark.row) {
-            let tint = mark.running ? 0xe5ba70 : ((mark.exitcode ?? 0) != 0 ? 0xe97980 : 0x65bb9a)
-            color(tint).setFill()
-            let y = rowRect(mark.row).midY
-            NSBezierPath(ovalIn: NSRect(x: 3, y: y - 2, width: 4, height: 4)).fill()
+            for run in runs { drawRun(run, row: row) }
         }
         let cursor = screen.cursor
-        if cursor.visible && !cursorOff && (first..<limit).contains(cursor.row) {
-            let rect = cellRect(col: cursor.col, row: cursor.row)
-            color(screen.foreground).setFill()
-            switch options["term:cursor"] as? String {
-            case "block":
-                color(screen.foreground).withAlphaComponent(0.48).setFill()
-                rect.fill()
-            case "bar": NSRect(x: rect.minX, y: rect.minY, width: 2, height: rect.height).fill()
-            default: NSRect(x: rect.minX, y: rect.maxY - 2, width: rect.width, height: 2).fill()
-            }
+        if cursor.visible && !cursorOff && !hasMarkedText() && screen.exit == nil && (first..<limit).contains(cursor.row) {
+            drawCursor(screen)
         }
         if hasMarkedText() {
             let rect = cursorRect
@@ -538,9 +654,8 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
             needsDisplay = true
             return
         }
-        if convert(event.locationInWindow, from: nil).x < left, let screen,
-           options["term:presentation"] as? String != "classic",
-           let mark = screen.commands.first(where: { $0.row == point.row + screen.offset }) {
+        if let mark = marker(at: convert(event.locationInWindow, from: nil)) {
+            keepSelection = true
             inspectMark = mark.streamid
             presentTool?("inspector")
             return
@@ -565,7 +680,30 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .iBeam)
+        let width = semantic ? min(bounds.width, left) : 0
+        addCursorRect(NSRect(x: width, y: 0, width: bounds.width - width, height: bounds.height), cursor: .iBeam)
+        if semantic, let screen {
+            for mark in screen.commands { addCursorRect(markerRect(mark.row), cursor: .pointingHand) }
+        }
+    }
+
+    private func marker(at point: NSPoint) -> CommandMark? {
+        guard semantic, point.x < left else { return nil }
+        return screen?.commands.last { markerRect($0.row).contains(point) }
+    }
+
+    private func updateGutter() {
+        removeAllToolTips()
+        if semantic, let screen {
+            for mark in screen.commands { addToolTip(markerRect(mark.row), owner: self, userData: nil) }
+        }
+        window?.invalidateCursorRects(for: self)
+    }
+
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        guard let mark = marker(at: point) else { return "" }
+        let status = mark.running ? "Running" : mark.exitcode.map { "Exit \($0)" } ?? "Exit status unknown"
+        return "\(status) · Inspect command"
     }
 
     override func updateTrackingAreas() {
@@ -630,17 +768,35 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         return true
     }
 
-    override func becomeFirstResponder() -> Bool {
-        if screen?.reportfocus == true { send("\u{1b}[I") }
-        if options["term:cursorblink"] as? Bool == true {
-            DispatchQueue.main.async { [weak self] in self?.updateBlink() }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            center.removeObserver(self, name: name, object: nil)
+            if let window { center.addObserver(self, selector: #selector(syncFocus), name: name, object: window) }
         }
+        syncFocus()
+    }
+
+    @objc private func syncFocus() {
+        updateBlink()
+        setNeedsDisplay(cursorRect)
+        guard let core, screen?.reportfocus == true, screen?.exit == nil else { reportedFocus = nil; return }
+        guard reportedFocus != focused else { return }
+        reportedFocus = focused
+        // Focus reports are protocol events. They must not clear the selection
+        // or pull a reader back to the live prompt.
+        write(Data((focused ? "\u{1b}[I" : "\u{1b}[O").utf8), to: core)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        DispatchQueue.main.async { [weak self] in self?.syncFocus() }
         return super.becomeFirstResponder()
     }
 
     override func resignFirstResponder() -> Bool {
         suggestions?.dismiss()
-        if screen?.reportfocus == true { send("\u{1b}[O") }
+        DispatchQueue.main.async { [weak self] in self?.syncFocus() }
         return super.resignFirstResponder()
     }
 
@@ -747,6 +903,10 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         guard let core, !data.isEmpty, screen?.exit == nil else { return }
         clearSelection()
         if (screen?.offset ?? 0) > 0 { gt_scroll(core, -Int32.max) }
+        write(data, to: core)
+    }
+
+    private func write(_ data: Data, to core: UnsafeMutableRawPointer) {
         if let wave { wave.input(data) }
         else { data.withUnsafeBytes { gt_input(core, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) } }
     }
@@ -817,6 +977,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         }
         let location = insertedAt + min(selectedRange.location, text.length)
         markedSelection = NSRange(location: location, length: min(selectedRange.length, marked.length - location))
+        updateBlink()
         needsDisplay = true
         inputContext?.invalidateCharacterCoordinates()
     }
@@ -825,6 +986,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         guard hasMarkedText() else { return }
         marked = NSAttributedString()
         markedSelection = NSRange(location: 0, length: 0)
+        updateBlink()
         needsDisplay = true
     }
 
