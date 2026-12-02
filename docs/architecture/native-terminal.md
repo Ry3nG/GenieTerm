@@ -1,36 +1,63 @@
 <!-- Copyright 2026, GenieTerm. Apache-2.0. -->
 
-# Native macOS terminal
+# Native macOS workspace
 
-GenieTerm Native is a separately installable local terminal. A Swift AppKit window draws the grid, Rust runs the Alacritty terminal engine and tracks GenieTerm command markers, and the existing Go `genie jobmanager` owns each shell PTY. It has its own bundle ID and keeps each tab's scrollback in memory.
+GenieTerm Native is a separately installed macOS build. An AppKit window hosts native panes and menus. Rust runs the Alacritty terminal, tracks shell commands, searches scrollback and indexes CSV tables. The same Go workspace server and remote helpers used by GenieTerm 1.7.3 manage sessions, files, connection profiles and AI requests.
 
-## Build and use
+## Build and open
 
-On a Mac with Xcode command-line tools, stable Rust, Node.js and Task, run:
+Use a Mac with Xcode command-line tools, stable Rust, Node.js, Go and Task.
 
 ```sh
+npm ci --ignore-scripts
 task native:run
 task native:test
 ```
 
-The first command builds and opens `native/target/GenieTerm Native.app`. The build uses the matching helper in `dist/bin` or the installed release in `/Applications/GenieTerm.app`. With neither available it builds the helper using the project's Go toolchain. Set `GENIETERM_NATIVE_HELPER` to use a specific local binary. The app targets macOS 12 and later. Local performance measurements use Apple silicon.
+The local build produces `native/target/GenieTerm Native.app`, ad-hoc signed for the build machine. It uses the CPU architecture of the build host and targets macOS 12 or newer. The build reuses the binaries in `dist/bin` or a version-matched installation of GenieTerm. It builds missing binaries using Task. Set `GENIETERM_NATIVE_SERVER` and `GENIETERM_NATIVE_HELPER` to override the local binaries. The bundle includes helper payloads for macOS, Linux and Windows hosts. CI uses the local helper for its loopback SSH fixture.
 
-| Action | Control |
+| Action | Shortcut |
 | --- | --- |
-| Open or close a shell tab | ⌘T or ⌘W |
-| Switch tabs | Click the tab selector, or use ⌘⇧[ and ⌘⇧] |
-| Read earlier output | Scroll with a trackpad or mouse wheel |
-| Jump to a command | ⌘↑ or ⌘↓ |
-| Copy a range | Drag to select, then ⌘C |
-| Paste at the prompt | ⌘V, with bracketed paste when the application requests it |
+| New shell tab / window | ⌘T / ⌘⇧N |
+| Close block / tab | ⌘W / ⌘⇧W |
+| Previous / next tab | ⌘⇧[ / ⌘⇧] |
+| Split right / below | ⌘D / ⌘⇧D |
+| Zoom / broadcast input within the tab | ⌘M / ⌃⇧I |
+| Command palette / SSH connections | ⌘⇧P / ⌘G |
+| Complete a command / Command AI | ⌃Space / ⌘⇧Space |
+| Find in scrollback / inspect output | ⌘F / click a command marker |
+| Previous / next command | ⌘⇧↑ / ⌘⇧↓ |
+| Open a file path or web link | ⌘-click in the terminal |
 
-The window supports Unicode text composition through AppKit, wide characters, ANSI colors, alternate-screen applications and PTY resize. The command gutter and window title expose command state and exit status. zsh and bash use GenieTerm's shell integration scripts. Normal tab close and application quit tear down the local session. The backend uses ephemeral credentials, so a hard application crash can leave a job manager behind with no reconnect action.
+## Profile and session lifecycle
 
-## Data path and feature coverage
+The default profile lives in `~/Library/Application Support/GenieTerm Native`. First launch offers an import if a desktop workspace database is present. Quit the desktop app first. The import holds the source lock, checks both database schema versions and prepares a new profile in a temporary directory. It copies windows, workspaces, tabs, layouts, blocks, retained terminal files, command history, settings, themes and connection definitions. It publishes the result with a directory move. Profiles with differing database versions and an existing native destination are rejected.
 
-Each tab opens an authenticated Unix socket to its own packaged Go helper. Rust acknowledges contiguous PTY bytes after applying them to the grid. On input it sequences writes and retries explicit queue-full responses. All tabs share one AppKit window. The selected terminal view is attached to the window and draws a snapshot of the visible grid, while background shells continue to update their Rust grids. A tab retains up to 2,000 grid rows of scrollback and 500 tracked commands. A command can be revisited while its prompt is still in the grid.
+The copy gets a new client identity. Existing sessions belong to the original application. Imported shells start fresh and imported command blocks require an explicit Reconnect. Saved passwords and API keys require re-entry. Native secret storage encrypts the server file with a per-profile key in the login Keychain. For development, use `GENIETERM_NATIVE_HOME` for an isolated directory. `--tabs N` creates a temporary profile unless this variable is set.
 
-The prototype covers interactive local shells. The shipping app also provides durable SSH, persistent output replay, workspaces and tiling, Files, editor and browser blocks, completion and Command AI. Those features still use the shipping application. Mouse-driven terminal applications need terminal mouse reporting, which is also outside the current native implementation.
+One local server serves every window. The native client authenticates over loopback, subscribes to block-file events and reads missing bytes by file epoch and offset. Rust handles protocol replies for live bytes. Historical replay suppresses cursor replies, clipboard writes, notifications and duplicate history entries. Shell command locations include the offset within the file epoch, so reopening a retained command can recover its original output. Backing files have finite retention. Old imported entries may lack an exact position.
+
+Only visible terminal panes draw. Others keep processing output. The tab cache releases idle terminal grids past the configured limit and reattaches them from the server on demand. Busy terminals and unsaved tools stay mounted. The local Unix-socket transport and earlier tab host remain available for regression tests.
+
+## Feature coverage
+
+| Module | Native path and verified coverage |
+| --- | --- |
+| Terminal | Rust grid, Unicode composition, alternate screen, resize, ANSI colors, bracketed paste, shell markers, focus and mouse reporting, OSC 52, links, selection, history, inspection and output search. Local tests exercise Vim, Chinese input, command replacement, replay and gaps in the output stream. |
+| Workspace | Help with a resumable feature tour, multiple windows, top or left tabs, splits, zoom, pane rearrangement, multi-input, shortcut palette and persistent settings including tab cache, tile gaps, last-window restore, Dock icon, paste and cursor preferences. Tests restore layouts, evict and reopen a live shell, and process CLI block creation. |
+| SSH and Host | Connection prompts, durable sessions, process list and signals, CPU, memory, GPU and network metrics, listening ports, saved services and forwarding. A disposable OpenSSH server verifies a live tunnel and recovery of the same shell and its offline output across disconnect and server restart. |
+| Files | Local and SSH directories, transfers, cancellation and retry, conflict checks, staged saves, large-text paging with whole-file search and Quick Look. Tests include interrupted transfer, Unicode filenames and an 8 MiB remote edit. |
+| Documents | TextKit editing with find, replace and line navigation. Optional Monaco loads local language workers. CSV uses indexed UTF-8 cell storage with on-demand native rows and background sorting. Markdown supports headings, a contents menu, Mermaid and relative images over local and SSH file connections. |
+| Browser and app blocks | WKWebView browser with navigation, search and CLI selectors. VDOM uses an isolated WebKit view and process-scoped RPC for independent, inline and toolbar contexts. Tests cover render, stylesheet, event, replacement and cleanup with a simulated application process. |
+| Completion and Command AI | JavaScriptCore lazily loads the shared providers, language heuristics and command risk classifier. Compose, fix, explain, review, CLI handoff and inline suggestions use the existing Go engine settings. Tests cover static completion, filenames, history, redaction and a local model fixture. |
+
+### Limits and unverified cases
+
+- Release signing, notarization, public downloads and automatic updates for this bundle need a separate distribution channel. Only the arm64 desktop build has been exercised. The shipped desktop app also has platform-specific integrations and release onboarding.
+- Per-host overrides are available in connections.json. Block preferences override host and global terminal settings. Completion respects a global or host opt-out. The command gutter and inspector, native menu and Quick Start use different interactions from the desktop UI. zsh reports its edited buffer. For shells without buffer reporting the client stops offering completions after an unrecognized editing sequence.
+- UTF-8 editing is limited to 10 MiB. Larger text uses 64 KiB read-only pages with cancelable, case-sensitive literal search across page boundaries. Switching editor modes keeps text and selection and resets undo. Mixed line endings use TextKit. Rich Markdown is limited to 512 KiB. SSH images are limited to 8 MiB each and 32 MiB per preview. Unsupported references show alternative text. Remote metadata checks cannot atomically exclude concurrent path replacement. CSV tables wider than 512 columns fall back to text.
+- WebKit loads on demand for browser and VDOM blocks, advanced code editing and Mermaid rendering. VDOM applications require a live owner process for interaction. System media previews depend on Quick Look support.
+- Integration tests use disposable keys, a temporary encryption key, loopback SSH and a local AI endpoint. Production Keychain permissions, provider sign-in, remote GPU hardware, other operating systems and poor network conditions need separate validation.
 
 ## Reproduce the comparison
 
@@ -42,42 +69,35 @@ xcrun swiftc -O -parse-as-library native/tests/pixels.swift -o native/target/pix
 node native/tests/benchmark.mjs \
   --native 'native/target/GenieTerm Native.app' \
   --electron /Applications/GenieTerm.app \
-  --pixels native/target/pixels --tabs 1,10 --runs 3 \
-  --out artifacts/native-terminal-prototype/comparison.json
+  --tabs 1,10 --runs 3 \
+  --out artifacts/native-workspace/verified.json
 ```
+
+Add `--pixels native/target/pixels` for frame capture. Keep the display awake and the benchmark window in the foreground.
 
 Each run launches a fresh app and an isolated zsh configuration. Only the active tab runs the foreground workload. Every other tab has its own idle shell. The driver closes its Electron debugging connection before sampling.
 
-- **Idle memory** sums macOS physical footprint across the app and its descendants, including helpers and shells, 15 seconds after placing the window. This allows the shipping app's ten-second timer to release hidden WebGL contexts.
+- **Idle memory** sums macOS physical footprint across the app and its descendants, including helpers and shells, after a 15-second idle interval and a check of the final window position. This allows the shipping app's ten-second timer to release hidden WebGL contexts.
 - **Output latency** measures writing 200,000 numbered CRLF lines through the PTY until a cursor-position query receives a reply. Each run contains five batches. This measures the terminal's processing of preceding bytes.
 - **Output CPU** sums user and system CPU time for processes present in the app tree both before and after the five batches. This excludes the transient Python producer, external probe and WindowServer. The final snapshot follows a 300 ms settling period.
-- **Key to visible frame** starts when a synthetic key is posted to the target app and ends at the WindowServer timestamp of the frame that first shows the foreground application's response. The probe checks 25 color changes per run. This includes terminal input, shell PTY I/O and application painting. Physical keyboard and monitor latencies are outside this measurement.
+- **Key to visible frame** starts when a synthetic digit is posted to the target app and ends at the WindowServer timestamp of the frame that first shows the foreground application's response. The probe checks 25 color changes per run. This includes terminal input, shell PTY I/O and application painting. Physical keyboard and monitor latencies are outside this measurement.
 
-The stable local path persists a circular terminal file, publishes block-file events, and feeds xterm.js. The native path retains scrollback in memory. Both use 2,000 grid rows by default. The comparison therefore measures the cost of the two implemented paths as a whole. It cannot isolate the contribution of Rust, the GUI runtime or output persistence.
+Output processing includes persistent server storage in both apps. This measures the combined effect of the native shell and engine. Terminal-only memory excludes on-demand code editing, browsing, VDOM, and model-provider workloads.
 
-## Measured results
 
-On December 2, 2026, we compared the standalone app with GenieTerm 1.7.3 on an 11-core M3 Pro with 18 GB of memory and macOS 26.5. Both windows occupied the same 1050 × 708 points on the built-in 2×, 120 Hz display. Both used a 14-point font. The native grid measured 119 × 36 cells with one tab and 119 × 35 with ten. The Electron grid measured 123 × 39. Each configuration ran three times, alternating app order between repetitions.
+## Measurements on Apple silicon
 
-| Local shells | App | Idle footprint | 200k lines to cursor reply | CPU for 1M lines | Key to frame P50 | Key to frame P95 |
-| ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | GenieTerm 1.7.3 | 365.9 MiB | 67.6 ms | 0.811 s | 22.6 ms | 36.1 ms |
-| 1 | GenieTerm Native | 60.4 MiB | 19.0 ms | 0.248 s | 25.4 ms | 32.9 ms |
-| 10 | GenieTerm 1.7.3 | 514.5 MiB | 76.2 ms | 0.871 s | 23.4 ms | 34.1 ms |
-| 10 | GenieTerm Native | 151.9 MiB | 19.2 ms | 0.231 s | 23.8 ms | 38.7 ms |
+On December 2, 2026, an 11-core M3 Pro with 18 GiB of RAM and macOS 26.5 ran GenieTerm Native 0.2.0 and the installed GenieTerm 1.7.3. The window occupied approximately 1050 × 708 points on the same built-in 2× display. Both used 14-point text. Their active terminal grids measured 119 × 34 and 123 × 39 cells respectively. Each table entry is a median across three fresh launches. Each output time is first reduced to the median of the five batches within a launch. All 60 cursor queries returned.
 
-Each cell is the median of three per-run results. Within a run the output figure is the median of five batches, while the key P95 is the 24th sorted observation out of 25. Across all 12 runs the probe observed 300 color transitions and the workload received all 300 corresponding parser acknowledgements. The corrected tab-cycling menu shortcuts shipped in the local bundle were applied after this matrix.
+| Tabs | App | Idle MiB | ms per 200,000 lines | CPU seconds per 1,000,000 lines |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | GenieTerm 1.7.3 | 581.2 | 104.3 | 1.011 |
+| 1 | Native | 69.9 | 29.5 | 0.302 |
+| 10 | GenieTerm 1.7.3 | 715.9 | 93.2 | 1.131 |
+| 10 | Native | 97.5 | 22.3 | 0.262 |
 
-The native path used 83% less idle memory with one shell and 70% less with ten. It processed bulk output 3.6–4.0 times as fast and used 69–74% less CPU for that workload. Interactive frame latency showed no consistent advantage. At ten tabs the individual P95 measurements ranged from 31 to 45 ms for native and 31 to 54 ms for Electron.
+The native build used 88% and 86% less idle memory with one and ten tabs, respectively. It processed the batches 3.5× and 4.2× as fast and used 70% and 77% less CPU time. The one-tab native footprint ranged from 69.1 to 192.6 MiB. The local test build preceded a change to initial VDOM rendering. VDOM was inactive in every run.
 
-An earlier native build gave each shell its own AppKit window. Its ten-tab idle footprint across three launches was 217, 220 and 371 MiB. Sharing a window reduced the median to 152 MiB while all ten shell processes remained live.
+Desktop focus and window placement affect these numbers. In a separate 12-launch pass before the final window-position check and settings additions, the one-tab medians were 67.6 MiB and 21.8 ms for Native, 417.1 MiB and 75.8 ms for 1.7.3. With ten tabs they were 95.2 MiB and 23.1 ms for Native, 433.1 MiB and 85.6 ms for 1.7.3. The Electron helper process accounted for much of the variation between passes. Both builds used the Go server throughout. These results apply to terminal throughput and resource consumption for this workload.
 
-## Where Rust fits in the shipping app
-
-| Module | What the code and the benchmark support |
-| --- | --- |
-| Terminal grid, ANSI parsing and command anchors | The native app exercises these on real PTY traffic. These components can be used together behind the Rust API. |
-| Output storage, replay and SSH sessions | The next comparison should attach the native UI to the existing persisted stream and exercise disconnect, reconnect and replay. The shipping implementation owns file offsets, retention and job identity in `pkg/filestore` and `pkg/jobcontroller`. Matching those semantics would show how much of the measured gain survives feature parity. |
-| Local and remote Files | The Go copy path already streams data and recursively enumerates directories. Measure metadata round trips on a directory of small remote files separately from single-file throughput before choosing a language for this path. See `pkg/remote/fileshare`. |
-| Workspace, editor, previews and embedded browser | These features currently own React, Monaco or webview state. The terminal benchmark measures none of their workloads. Mount one of each in a representative workspace and measure the incremental memory cost before designing a native replacement. |
-| Command AI, completion, host status and forwarding | Time local computation separately from provider responses, remote RPCs and network I/O. The existing Go services can serve a second frontend. This prototype supplies no performance estimate for rewriting them. |
+Only four of twelve optional keyboard-to-frame probes completed. macOS moved or minimized test windows during capture in both apps. The available samples cannot establish a change in typing latency.
