@@ -78,6 +78,8 @@ def run(root, service, public_key):
     known.write_text(f"[127.0.0.1]:{port} " + host.with_suffix(".pub").read_text())
     name = "gt-native-loopback"
     username = pwd.getpwuid(os.getuid()).pw_name
+    # wavesrv prefers the account's login shell over SHELL on macOS.
+    (config / "settings.json").write_text(json.dumps({"term:localshellpath": "/bin/zsh"}))
     (config / "connections.json").write_text(json.dumps({name: {
         "conn:ignoresshconfig": True,
         "ssh:hostname": "127.0.0.1", "ssh:port": str(port), "ssh:user": username,

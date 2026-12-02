@@ -31,7 +31,7 @@ func testWaveServer(client: WaveClient) async throws {
             if text().contains(marker) { return }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        throw WaveError("Timed out waiting for \(marker).")
+        throw WaveError("Timed out waiting for \(marker). Isolated terminal tail: \(text().suffix(400))")
     }
     try await terminal.start()
     gt_resize(page, 91, 32)
