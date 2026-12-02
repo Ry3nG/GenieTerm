@@ -153,7 +153,11 @@ async function measure(kind, tabs, run) {
     report.build = info.CFBundleVersion;
     const exe = join(report.app, "Contents/MacOS", info.CFBundleExecutable);
     const cmdArgs = kind === "native" ? ["--tabs", String(tabs)] : ["--remote-debugging-port=0", "--user-data-dir=" + profile];
-    writeFileSync(join(home, "config", "settings.json"), JSON.stringify({ "autoupdate:enabled": false, "window:dimensions": "1050x708", "term:fontsize": 14 }));
+    // macOS can prefer the account's login shell over SHELL. The readiness
+    // signal and workload driver are ZLE hooks in the isolated .zshrc.
+    writeFileSync(join(home, "config", "settings.json"), JSON.stringify({
+      "term:localshellpath": "/bin/zsh", "autoupdate:enabled": false, "window:dimensions": "1050x708", "term:fontsize": 14,
+    }));
     const start = performance.now();
     s.app = spawn(exe, cmdArgs, { env, stdio: ["ignore", "ignore", "pipe"] });
     await new Promise((ok, fail) => { s.app.once("spawn", ok); s.app.once("error", fail); });
@@ -161,7 +165,10 @@ async function measure(kind, tabs, run) {
     await snapshot(s);
     if (!s.known[s.app.pid]) throw Error("App exited during startup");
     if (kind === "electron") await electronTabs(s, tabs);
-    await poll(tabs + " interactive shell(s)", () => readyShells(home).length >= tabs);
+    await poll(tabs + " interactive shell(s)", () => {
+      if (s.app.exitCode !== null || s.app.signalCode !== null) throw Error("App exited before the shell became ready");
+      return readyShells(home).length >= tabs;
+    });
     report.launchToShellsMs = performance.now() - start;
     let display, beforeIdle;
     if (windowProbe) {
