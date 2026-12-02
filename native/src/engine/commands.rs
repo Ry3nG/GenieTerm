@@ -1,0 +1,318 @@
+// Copyright 2026, GenieTerm. Apache-2.0.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Weak};
+
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::cell::{CellExtra, Flags};
+use alacritty_terminal::term::{Term, TermMode};
+use alacritty_terminal::vte::Perform;
+use base64::Engine as _;
+use serde::Serialize;
+use serde_json::Value;
+
+use super::Replies;
+
+pub(super) enum Action {
+    Prompt,
+    Start(String),
+    Finish(Option<i32>),
+    Restart,
+    Glyph,
+}
+
+pub(super) struct Mark {
+    genie: bool,
+    action: Action,
+}
+
+pub(super) struct Observer {
+    await_glyph: bool,
+    pub event: Option<Mark>,
+}
+
+impl Observer {
+    pub fn new(await_glyph: bool) -> Self {
+        Self {
+            await_glyph,
+            event: None,
+        }
+    }
+}
+
+impl Perform for Observer {
+    fn print(&mut self, c: char) {
+        if self.await_glyph && !c.is_whitespace() {
+            self.event = Some(Mark {
+                genie: true,
+                action: Action::Glyph,
+            });
+        }
+    }
+
+    fn osc_dispatch(&mut self, fields: &[&[u8]], _bell: bool) {
+        let [kind, op, tail @ ..] = fields else {
+            return;
+        };
+        let genie = *kind == b"16162";
+        if !genie && *kind != b"133" {
+            return;
+        }
+        let json = || {
+            if !genie || tail.iter().map(|field| field.len()).sum::<usize>() > 64 * 1024 {
+                return None;
+            }
+            // VTE splits OSC parameters on semicolons, including those inside JSON strings.
+            let payload = match tail {
+                [single] => Cow::Borrowed(*single),
+                fields => Cow::Owned(fields.join(&b';')),
+            };
+            serde_json::from_slice::<Value>(&payload).ok()
+        };
+        let action = match *op {
+            b"A" => Action::Prompt,
+            b"C" => {
+                let text = json().and_then(|data| {
+                    let encoded = data["cmd64"].as_str()?;
+                    let size = (encoded.len() * 3).div_ceil(4);
+                    if size > 8192 {
+                        return Some(format!("# command too large ({size} bytes)"));
+                    }
+                    let encoded = if encoded.bytes().any(|b| b.is_ascii_whitespace()) {
+                        Cow::Owned(
+                            encoded
+                                .bytes()
+                                .filter(|b| !b.is_ascii_whitespace())
+                                .collect(),
+                        )
+                    } else {
+                        Cow::Borrowed(encoded.as_bytes())
+                    };
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(encoded)
+                        .ok()?;
+                    String::from_utf8(bytes).ok()
+                });
+                Action::Start(text.unwrap_or_default())
+            }
+            b"D" => {
+                let code = if genie {
+                    json().and_then(|data| i32::try_from(data["exitcode"].as_i64()?).ok())
+                } else {
+                    tail.first()
+                        .and_then(|field| std::str::from_utf8(field).ok())
+                        .and_then(|s| s.parse().ok())
+                };
+                Action::Finish(code)
+            }
+            b"R" if genie => Action::Restart,
+            _ => return,
+        };
+        self.event = Some(Mark { genie, action });
+    }
+
+    fn terminated(&self) -> bool {
+        self.event.is_some()
+    }
+}
+
+struct Block {
+    anchor: Weak<CellExtra>,
+    text: String,
+    exitcode: Option<i32>,
+    running: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Command {
+    pub row: i32,
+    pub text: String,
+    pub exitcode: Option<i32>,
+    pub running: bool,
+}
+
+impl Block {
+    fn snapshot(&self, row: i32) -> Command {
+        Command {
+            row,
+            text: self.text.clone(),
+            exitcode: self.exitcode,
+            running: self.running,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct CommandTracker {
+    blocks: VecDeque<Block>,
+    prompt: Option<Weak<CellExtra>>,
+    await_glyph: bool,
+    genie_seen: bool,
+}
+
+impl CommandTracker {
+    pub fn awaiting_glyph(&self) -> bool {
+        self.await_glyph
+    }
+
+    fn anchor(term: &mut Term<Replies>, point: Point) -> Weak<CellExtra> {
+        // The upstream grid moves/clones cells on scroll and reflow. A unique copy of the
+        // cell's optional attributes follows that cell without changing its displayed content.
+        let cell = &mut term.grid_mut()[point];
+        let extra = Arc::new(cell.extra.as_deref().cloned().unwrap_or_default());
+        let anchor = Arc::downgrade(&extra);
+        cell.extra = Some(extra);
+        anchor
+    }
+
+    pub fn apply(&mut self, mark: Mark, term: &mut Term<Replies>) {
+        if matches!(mark.action, Action::Restart) {
+            if term.mode().contains(TermMode::ALT_SCREEN) {
+                term.swap_alt();
+            }
+            if let Some(block) = self.blocks.back_mut() {
+                block.running = false;
+            }
+            self.prompt = None;
+            self.await_glyph = false;
+            self.genie_seen = true;
+            return;
+        }
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            self.await_glyph = false;
+            return;
+        }
+        if matches!(mark.action, Action::Glyph) {
+            let cursor = &term.grid().cursor;
+            let mut point = cursor.point;
+            if !cursor.input_needs_wrap && point.column.0 > 0 {
+                point.column.0 -= 1;
+            }
+            if term.grid()[point].flags.contains(Flags::WIDE_CHAR_SPACER) && point.column.0 > 0 {
+                point.column.0 -= 1;
+            }
+            self.prompt = Some(Self::anchor(term, point));
+            self.await_glyph = false;
+            return;
+        }
+        if self.genie_seen && !mark.genie {
+            return;
+        }
+        self.genie_seen |= mark.genie;
+        match mark.action {
+            Action::Prompt => {
+                if let Some(last) = self.blocks.back_mut() {
+                    last.running = false;
+                }
+                self.prompt = None;
+                self.await_glyph = true;
+            }
+            Action::Start(text) => {
+                self.await_glyph = false;
+                let anchor = self
+                    .prompt
+                    .take()
+                    .filter(|a| a.strong_count() != 0)
+                    .unwrap_or_else(|| {
+                        let now = term.grid().cursor.point;
+                        let mut line = if now.column.0 == 0 {
+                            (now.line - 1i32).max(term.topmost_line())
+                        } else {
+                            now.line
+                        };
+                        // ZLE/readline can redraw the prompt, replacing the original marked
+                        // cell. Recover the beginning of the logical command after a soft wrap.
+                        while line > term.topmost_line()
+                            && term.grid()[line - 1i32][term.last_column()]
+                                .flags
+                                .contains(Flags::WRAPLINE)
+                        {
+                            line -= 1;
+                        }
+                        let column = term.grid()[line][..]
+                            .iter()
+                            .position(|cell| cell.c != ' ')
+                            .unwrap_or(0);
+                        Self::anchor(term, Point::new(line, Column(column)))
+                    });
+                if self.blocks.len() == 500 {
+                    self.blocks.pop_front();
+                }
+                self.blocks.push_back(Block {
+                    anchor,
+                    text,
+                    exitcode: None,
+                    running: true,
+                });
+            }
+            Action::Finish(code) => {
+                if let Some(block) = self.blocks.back_mut().filter(|b| b.running) {
+                    block.exitcode = code;
+                    block.running = false;
+                }
+            }
+            Action::Glyph | Action::Restart => unreachable!(),
+        }
+    }
+
+    fn positions(&self, term: &Term<Replies>, from: i32, to: i32) -> Vec<(i32, usize)> {
+        if self.blocks.is_empty() || term.mode().contains(TermMode::ALT_SCREEN) {
+            return Vec::new();
+        }
+        let mut anchors: HashMap<_, _> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.anchor.strong_count() != 0)
+            .map(|(i, b)| (b.anchor.as_ptr(), i))
+            .collect();
+        let mut positions = Vec::new();
+        for line in from..to {
+            if anchors.is_empty() {
+                break;
+            }
+            for cell in &term.grid()[Line(line)][..] {
+                let Some(extra) = &cell.extra else { continue };
+                if let Some(i) = anchors.remove(&Arc::as_ptr(extra)) {
+                    positions.push((line, i));
+                }
+            }
+        }
+        positions
+    }
+
+    pub fn visible(&self, term: &Term<Replies>) -> (Vec<Command>, Option<Command>) {
+        let top = -(term.grid().display_offset() as i32);
+        let visible = self.positions(term, top, top + term.screen_lines() as i32);
+        let last = self.blocks.len().checked_sub(1);
+        let mut latest_row = -1;
+        let commands = visible
+            .into_iter()
+            .map(|(line, i)| {
+                let row = line - top;
+                if Some(i) == last {
+                    latest_row = row;
+                }
+                self.blocks[i].snapshot(row)
+            })
+            .collect();
+        (commands, self.blocks.back().map(|b| b.snapshot(latest_row)))
+    }
+
+    pub fn jump(&self, term: &mut Term<Replies>, direction: i32) {
+        let top = -(term.grid().display_offset() as i32);
+        let rows = self.positions(term, term.topmost_line().0, term.screen_lines() as i32);
+        let line = if direction < 0 {
+            rows.iter().rev().find(|(line, _)| *line < top)
+        } else {
+            rows.iter().find(|(line, _)| *line > top)
+        };
+        if let Some((line, _)) = line {
+            term.scroll_display(Scroll::Delta(top - *line));
+        } else if direction > 0 {
+            term.scroll_display(Scroll::Bottom);
+        }
+    }
+}

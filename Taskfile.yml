@@ -12,6 +12,33 @@ vars:
     DATE: '{{if eq OS "windows"}}powershell -NoProfile -NonInteractive Get-Date -UFormat{{else}}date{{end}}'
 
 tasks:
+    native:helper:
+        desc: Build the GenieTerm helper for this Mac.
+        platforms: [darwin]
+        cmds:
+            - mkdir -p dist/bin
+            - task: build:wsh:internal
+              vars:
+                  GOOS: darwin
+                  GOARCH: "{{ARCH}}"
+
+    native:build:
+        desc: Build the experimental macOS native terminal and bundle its local GenieTerm helper.
+        platforms: [darwin]
+        cmd: bash native/build-macos.sh
+
+    native:run:
+        desc: Build and open the experimental macOS native terminal.
+        platforms: [darwin]
+        deps: [native:build]
+        cmd: open "native/target/GenieTerm Native.app"
+
+    native:test:
+        desc: Test the Rust engine, packaged PTY helper and macOS terminal window.
+        platforms: [darwin]
+        deps: [native:build]
+        cmd: bash native/test-macos.sh
+
     electron:dev:
         desc: Run the Electron application via the Vite dev server (enables hot reloading).
         cmd: npm run dev
