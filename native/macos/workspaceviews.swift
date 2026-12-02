@@ -90,6 +90,7 @@ final class BlockPane: NSView {
         self.body = body
         super.init(frame: body.frame)
         wantsLayer = true
+        canDrawSubviewsIntoLayer = true
         layer?.cornerRadius = 9
         layer?.masksToBounds = true
         addSubview(body)

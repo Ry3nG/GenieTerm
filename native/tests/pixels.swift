@@ -114,7 +114,7 @@ private func frontWindow(pid: pid_t) -> ListedWindow? {
 }
 
 @MainActor
-private func place(pid: pid_t, expectedID: CGWindowID?) throws -> [String: Any] {
+private func place(pid: pid_t, expectedID: CGWindowID?, verifyOnly: Bool) throws -> [String: Any] {
     guard AXIsProcessTrusted() else { throw ProbeError("Target-window positioning requires existing Accessibility access") }
     let app = AXUIElementCreateApplication(pid)
     let main = CGMainDisplayID(), display = CGDisplayBounds(main)
@@ -123,6 +123,25 @@ private func place(pid: pid_t, expectedID: CGWindowID?) throws -> [String: Any] 
     var size = CGSize(width: width, height: height)
     var position = CGPoint(x: floor(display.midX - width / 2), y: floor(display.midY - height / 2))
     let target = CGRect(origin: position, size: size)
+    func geometry(_ front: ListedWindow) -> [String: Any]? {
+        let bounds = front.frame
+        guard (expectedID == nil || front.id == expectedID) && display.contains(bounds)
+                && abs(bounds.minX - target.minX) <= 2 && abs(bounds.minY - target.minY) <= 2
+                && abs(bounds.width - width) <= 2 && abs(bounds.height - height) <= 2 else { return nil }
+        return ["windowID": front.id, "displayID": main, "x": bounds.minX, "y": bounds.minY,
+                "width": bounds.width, "height": bounds.height, "displayWidth": display.width,
+                "displayHeight": display.height, "displayScale": Double(mode.pixelWidth) / Double(mode.width),
+                "refreshHz": mode.refreshRate]
+    }
+    // AX position/size writes can allocate transient IOSurfaces even when
+    // reapplying the same frame. Never mutate the window before idle sampling.
+    if verifyOnly {
+        let front = frontWindow(pid: pid)
+        guard let front, let result = geometry(front) else {
+            throw ProbeError("Benchmark window moved during idle. Expected \(target), observed \(String(describing: front))")
+        }
+        return result
+    }
     _ = NSRunningApplication(processIdentifier: pid)?.activate(options: [])
     let until = Date().addingTimeInterval(5)
     var observed: CGRect?
@@ -146,16 +165,8 @@ private func place(pid: pid_t, expectedID: CGWindowID?) throws -> [String: Any] 
                 throw ProbeError("Cannot position target PID \(pid), AX move \(move.rawValue) resize \(resize.rawValue)")
             }
             if let front = frontWindow(pid: pid) {
-                let bounds = front.frame
-                observed = bounds
-                if (expectedID == nil || front.id == expectedID) && display.contains(bounds)
-                    && abs(bounds.minX - target.minX) <= 2 && abs(bounds.minY - target.minY) <= 2
-                    && abs(bounds.width - width) <= 2 && abs(bounds.height - height) <= 2 {
-                    return ["windowID": front.id, "displayID": main, "x": bounds.minX, "y": bounds.minY,
-                            "width": bounds.width, "height": bounds.height, "displayWidth": display.width,
-                            "displayHeight": display.height, "displayScale": Double(mode.pixelWidth) / Double(mode.width),
-                            "refreshHz": mode.refreshRate]
-                }
+                observed = front.frame
+                if let result = geometry(front) { return result }
             }
         }
         Thread.sleep(forTimeInterval: 0.05)
@@ -310,17 +321,18 @@ private enum PixelProbe {
         do {
             let args = Array(CommandLine.arguments.dropFirst())
             guard let argument = args.first, let pid = Int32(argument), pid > 1 else {
-                throw ProbeError("Usage: pixels <window-owner-pid> [--position | window-id]")
+                throw ProbeError("Usage: pixels <window-owner-pid> [--position [id] | --verify id | window-id]")
             }
             // A command-line process must establish its own WindowServer connection before
             // constructing a desktop-independent window filter.
             NSApplication.shared.setActivationPolicy(.prohibited)
             _ = NSScreen.screens
             let output: Data
-            if args.count >= 2 && args[1] == "--position" {
+            if args.count >= 2 && ["--position", "--verify"].contains(args[1]) {
                 let id = args.count == 3 ? UInt32(args[2]) : nil
-                guard args.count == 2 || (args.count == 3 && id != nil) else { throw ProbeError("Invalid target window ID") }
-                output = try JSONSerialization.data(withJSONObject: place(pid: pid, expectedID: id))
+                let verify = args[1] == "--verify"
+                guard (!verify && args.count == 2) || id != nil else { throw ProbeError("Invalid target window ID") }
+                output = try JSONSerialization.data(withJSONObject: place(pid: pid, expectedID: id, verifyOnly: verify))
             } else {
                 guard #available(macOS 14.0, *), args.count <= 2 else {
                     throw ProbeError("Window frame capture requires macOS 14 or later")

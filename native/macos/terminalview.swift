@@ -541,6 +541,8 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        // AppKit can hand us a dirty rect extending into the pane header.
+        bounds.clip()
         let background = screen?.background ?? (palette[17] == .max ? 0x121215 : Int(palette[17]))
         color(background).setFill()
         dirtyRect.fill()

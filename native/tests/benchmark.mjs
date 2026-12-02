@@ -163,10 +163,21 @@ async function measure(kind, tabs, run) {
     const display = JSON.parse(placement.stdout);
     // The shipping app releases hidden WebGL contexts ten seconds after a tab becomes inactive.
     await sleep(15000);
-    const verify = await exec(windowProbe, [String(s.app.pid), "--position", String(display.windowID)], { timeout: 10000 });
-    const beforeIdle = JSON.parse(verify.stdout);
+    const geometry = (mode) => exec(windowProbe, [String(s.app.pid), mode, String(display.windowID)], { timeout: 10000 });
+    let verified;
+    try {
+      verified = await geometry("--verify");
+    } catch (error) {
+      if (!error.stderr?.includes("Benchmark window moved during idle")) throw error;
+      // Stage Manager may have moved the window to its thumbnail strip.
+      // Repeat the idle interval after restoring it, then check without resizing.
+      report.idleRepositioned = true;
+      await geometry("--position");
+      await sleep(15000);
+      verified = await geometry("--verify");
+    }
+    const beforeIdle = JSON.parse(verified.stdout);
     if (beforeIdle.displayID !== display.displayID) throw Error("Benchmark moved to another display");
-    await sleep(350);
     const { idle, shells } = await poll(tabs + " live shells in the app process tree", async () => {
       const idle = await snapshot(s);
       const ready = new Set(readyShells(home));
