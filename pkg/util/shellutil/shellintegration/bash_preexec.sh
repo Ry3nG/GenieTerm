@@ -345,6 +345,15 @@ __bp_install() {
         shopt -s extdebug > /dev/null 2>&1
     fi
 
+    # Bash 5.1+ runs each PROMPT_COMMAND array entry on its own. Remove
+    # our temporary install entry without disturbing existing prompt hooks.
+    local i
+    for i in "${!PROMPT_COMMAND[@]}"; do
+        if [[ "${PROMPT_COMMAND[i]}" == "$__bp_install_string" ]]; then
+            unset 'PROMPT_COMMAND[i]'
+        fi
+    done
+
     local existing_prompt_command
     # Remove setting our trap install string and sanitize the existing prompt command string
     existing_prompt_command="${PROMPT_COMMAND:-}"
@@ -385,6 +394,13 @@ __bp_install_after_session_init() {
     # bash-preexec needs to modify these variables in order to work correctly
     # if it can't, just stop the installation
     __bp_require_not_readonly PROMPT_COMMAND HISTCONTROL HISTTIMEFORMAT || return
+
+    # Arm the DEBUG trap after every existing hook on the first prompt.
+    # A later hook would otherwise consume the first command's preexec.
+    if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+        PROMPT_COMMAND+=("$__bp_install_string")
+        return
+    fi
 
     local sanitized_prompt_command
     __bp_sanitize_string sanitized_prompt_command "${PROMPT_COMMAND:-}"

@@ -357,6 +357,38 @@ func TestBashIntegrationMarkers(t *testing.T) {
 	}
 }
 
+// systemd puts its OSC 3008 hook after a reserved entry in PROMPT_COMMAND.
+// All existing hooks must run once, without suppressing the first command.
+func TestBashIntegrationPromptHooks(t *testing.T) {
+	bashPath := requireUnixShell(t, "bash")
+	waveHome := renderRcFiles(t)
+	home := t.TempDir()
+	profile := `
+set -u
+test_prompt_hook() { printf 'prompt-hook[%d]' "$?"; }
+if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+    PROMPT_COMMAND=('' test_prompt_hook)
+else
+    PROMPT_COMMAND=test_prompt_hook
+fi
+`
+	if err := os.WriteFile(filepath.Join(home, ".bash_profile"), []byte(profile), 0644); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TERM=xterm-256color"}
+	rcFile := filepath.Join(waveHome, BashIntegrationDir, ".bashrc")
+	s := startSiSession(t, env, bashPath, "--noprofile", "--rcfile", rcFile, "-i")
+	got := summarizeCommandMarkers(s.runCommands([]string{"false", "echo ready"}))
+	want := []string{"C false", "D 1", "C echo ready", "D 0", "C exit"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("unexpected markers with prompt hooks: got %q want %q", got, want)
+	}
+	output := string(s.output())
+	if strings.Count(output, "prompt-hook[") != 3 || !strings.Contains(output, "prompt-hook[1]") {
+		t.Fatalf("existing prompt hook or previous command status was lost: %q", output)
+	}
+}
+
 func TestZshIntegrationMarkers(t *testing.T) {
 	zshPath := requireUnixShell(t, "zsh")
 	waveHome := renderRcFiles(t)

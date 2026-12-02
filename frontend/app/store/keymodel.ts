@@ -12,7 +12,6 @@ import {
     getApi,
     getBlockComponentModel,
     getFocusedBlockId,
-    getOrefMetaKeyAtom,
     getSettingsKeyAtom,
     globalStore,
     recordTEvent,
@@ -30,6 +29,7 @@ import {
 } from "@/app/view/term/command-composer";
 import { TermViewModel } from "@/app/view/term/term-model";
 import { makeWidgetBlockDef } from "@/app/workspace/widgetblockdef";
+import { widgetsVisible } from "@/app/workspace/widgetfilter";
 import { NavigateDirection } from "@/layout/index";
 import { deleteLayoutModelForTab, getLayoutModelForStaticTab } from "@/layout/lib/layoutModelHooks";
 import * as keyutil from "@/util/keyutil";
@@ -655,13 +655,17 @@ function getCurrentTabCommands(): CommandPaletteCommand[] {
     return commands;
 }
 
-function toggleWidgetsBar() {
+export function toggleWidgetsBar() {
     const workspaceId = globalStore.get(atoms.workspaceId);
     if (workspaceId == null) {
         return;
     }
     const oref = WOS.makeORef("workspace", workspaceId);
-    const current = globalStore.get(getOrefMetaKeyAtom(oref, "layout:widgetsvisible")) ?? true;
+    const current = widgetsVisible(
+        globalStore.get(atoms.workspace)?.meta?.["layout:widgetsvisible"],
+        workspaceId,
+        globalStore.get(atoms.fullConfigAtom)
+    );
     fireAndForget(() => RpcApi.SetMetaCommand(TabRpcClient, { oref, meta: { "layout:widgetsvisible": !current } }));
 }
 

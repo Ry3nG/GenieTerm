@@ -20,9 +20,9 @@ export const UpgradeReleases: UpgradeRelease[] = [
             },
             {
                 icon: "fa-layer-group",
-                title: "Shortcuts in the tab bar",
+                title: "Workspace tools in the tab bar",
                 description:
-                    "Open SSH connections, Host, Files, Command History, the command palette and Settings from the top right. Look under More when space is tight.",
+                    "Find SSH, Host, Files, History, the command palette and Settings at the top right. Open More for hidden actions or Show Widgets Bar to restore the side toolbar.",
             },
         ],
     },

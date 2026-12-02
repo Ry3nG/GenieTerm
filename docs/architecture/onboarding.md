@@ -43,7 +43,7 @@ Progress lives in client meta: `onboarding:quickstart` (`active`, `done` or `dis
 Tips use the same card. Each is shown once (`onboarding:tips`), at most one per session, and never while Quick Start is active:
 
 - `fix`: the first failed command (not an interrupt, not a typed request that already got an inline suggestion) points at the action bar's sparkle. Opening Command AI on that block, or the next command finishing, closes it.
-- `remote`: the first connection to a remote host points at Host on the widget rail, when the rail is visible.
+- `remote` points to Host on the first connection to a remote machine, if the button is visible in the tab bar or widget rail.
 
 ## Testing
 

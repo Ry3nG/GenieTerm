@@ -2,12 +2,20 @@
 // SPDX-License-Identifier: Apache-2.0
 
 :root {
+    --chrome-canvas: #0b0d10;
+    --chrome-panel: #121317;
+    --chrome-raised: #1e2025;
+    --chrome-hover: #2d2f35;
+    --chrome-line: #35373e;
+    --chrome-text: #eceef3;
+    --chrome-secondary: #a2a8b4;
+    --chrome-accent: #48a9ff;
     --main-text-color: #f5f5f7;
     --title-font-size: 18px;
     --window-opacity: 1;
     --secondary-text-color: #c7c7cc;
     --grey-text-color: #8e8e93;
-    --main-bg-color: #1d1d1f;
+    --main-bg-color: var(--chrome-canvas);
     --border-color: rgba(255, 255, 255, 0.1);
     --base-font:
         normal 14px / normal -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", system-ui,
@@ -28,7 +36,7 @@
     --hover-bg-color: rgba(255, 255, 255, 0.06);
     --block-bg-color: rgba(0, 0, 0, 0.5);
     --block-bg-solid-color: rgb(0, 0, 0);
-    --block-border-radius: 11px;
+    --block-border-radius: 9px;
 
     --keybinding-color: #e0e0e0;
     --keybinding-bg-color: rgba(255, 255, 255, 0.08);
@@ -41,7 +49,7 @@
     --scrollbar-thumb-active-color: rgba(255, 255, 255, 0.6);
 
     --header-font:
-        600 11px / normal -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", system-ui,
+        600 12px / normal -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", system-ui,
         sans-serif;
     --header-icon-size: 14px;
     --header-icon-width: 16px;

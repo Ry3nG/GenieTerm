@@ -18,7 +18,7 @@ import { TabBarEnv } from "./tabbarenv";
 import { UpdateStatusBanner } from "./updatebanner";
 import { WorkspaceSwitcher } from "./workspaceswitcher";
 
-const TabDefaultWidth = 130;
+const TabDefaultWidth = 184;
 const TabMinWidth = 100;
 const MacOSTrafficLightsWidth = 74;
 const MacOSTahoeTrafficLightsWidth = 80;
@@ -259,6 +259,7 @@ const TabBar = memo(({ workspace, noTabs, Actions }: TabBarProps) => {
         appUpdateStatus,
         zoomFactor,
         showMenuBar,
+        workspace.name,
         noTabs,
         Actions,
         isFullScreen,
@@ -586,7 +587,7 @@ const TabBar = memo(({ workspace, noTabs, Actions }: TabBarProps) => {
                 placement="bottom"
                 hideOnClick
                 divRef={workspaceSwitcherRef}
-                divClassName="flex items-center"
+                divClassName="flex shrink-0 items-center"
             >
                 <WorkspaceSwitcher />
             </Tooltip>
@@ -625,17 +626,17 @@ const TabBar = memo(({ workspace, noTabs, Actions }: TabBarProps) => {
             <button
                 ref={addBtnRef}
                 title="Add Tab"
-                className={`flex h-[22px] px-2 mb-1 mx-1 items-center rounded-md box-border cursor-pointer hover:bg-hoverbg transition-colors text-[12px] text-secondary hover:text-primary${noTabs ? " invisible" : ""}`}
+                className={`add-tab flex w-[30px] shrink-0 items-center justify-center cursor-pointer${noTabs ? " invisible" : ""}`}
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
                 onClick={handleAddTab}
             >
-                <i className="fa fa-solid fa-plus" />
+                <i className="fa-sharp fa-regular fa-plus" />
             </button>
             <div className="flex-1" />
             <div ref={rightContainerRef} className="flex shrink-0 flex-row gap-1 items-end">
                 <UpdateStatusBanner />
                 {Actions && (
-                    <div ref={actionsRef} className="shrink-0 mb-0.5">
+                    <div ref={actionsRef} className="workspace-shortcuts shrink-0">
                         <Actions slots={actionSlots} />
                     </div>
                 )}

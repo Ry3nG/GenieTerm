@@ -9,8 +9,8 @@ import { TabRpcClient } from "@/app/store/wshrpcutil";
 import { useWaveEnv, WaveEnv, WaveEnvSubset } from "@/app/waveenv/waveenv";
 import { Button } from "@/element/button";
 import { validateCssColor } from "@/util/color-validator";
-import { getTabDisplayName, isDefaultTabName } from "@/util/pathlabel";
-import { fireAndForget, isLocalConnName, NullAtom } from "@/util/util";
+import { getTabDisplayName } from "@/util/pathlabel";
+import { fireAndForget, isLocalConnName, makeIconClass, NullAtom } from "@/util/util";
 import clsx from "clsx";
 import { useAtomValue } from "jotai";
 import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
@@ -18,6 +18,7 @@ import { makeORef } from "../store/wos";
 import "./tab.scss";
 import { TabBadges } from "./tabbadges";
 import { buildTabContextMenu } from "./tabcontextmenu";
+import { tabLabel } from "./tablabel";
 
 export type TabEnv = WaveEnvSubset<{
     rpc: {
@@ -37,6 +38,9 @@ export type TabEnv = WaveEnvSubset<{
 interface TabVProps {
     tabId: string;
     tabName: string;
+    label?: string;
+    icon?: string;
+    iconColor?: string;
     active: boolean;
     showDivider: boolean;
     isDragging: boolean;
@@ -57,6 +61,9 @@ const TabV = forwardRef<HTMLDivElement, TabVProps>((props, ref) => {
     const {
         tabId,
         tabName,
+        label = tabName,
+        icon,
+        iconColor,
         active,
         showDivider,
         isDragging,
@@ -71,10 +78,7 @@ const TabV = forwardRef<HTMLDivElement, TabVProps>((props, ref) => {
         onRename,
         renameRef,
     } = props;
-    const MaxTabNameLength = 14;
-    const truncateTabName = (name: string) => [...(name ?? "")].slice(0, MaxTabNameLength).join("");
-    const displayName = truncateTabName(tabName);
-    const [originalName, setOriginalName] = useState(displayName);
+    const [originalName, setOriginalName] = useState(tabName);
     const [isEditable, setIsEditable] = useState(false);
 
     const editableRef = useRef<HTMLDivElement>(null);
@@ -82,10 +86,6 @@ const TabV = forwardRef<HTMLDivElement, TabVProps>((props, ref) => {
     const tabRef = useRef<HTMLDivElement>(null);
 
     useImperativeHandle(ref, () => tabRef.current as HTMLDivElement);
-
-    useEffect(() => {
-        setOriginalName(truncateTabName(tabName));
-    }, [tabName]);
 
     useEffect(() => {
         return () => {
@@ -111,11 +111,12 @@ const TabV = forwardRef<HTMLDivElement, TabVProps>((props, ref) => {
     }, []);
 
     const startRename = useCallback(() => {
+        setOriginalName(tabName);
         setIsEditable(true);
         editableTimeoutRef.current = setTimeout(() => {
             selectEditableText();
         }, 50);
-    }, [selectEditableText]);
+    }, [selectEditableText, tabName]);
 
     const handleRenameTab: React.MouseEventHandler<HTMLDivElement> = useCallback(
         (event) => {
@@ -136,7 +137,7 @@ const TabV = forwardRef<HTMLDivElement, TabVProps>((props, ref) => {
         newText = newText || originalName;
         editableRef.current.innerText = newText;
         setIsEditable(false);
-        onRename(newText);
+        onRename(newText === originalName ? tabName : newText);
     };
 
     const handleKeyDown: React.KeyboardEventHandler<HTMLDivElement> = (event) => {
@@ -195,25 +196,37 @@ const TabV = forwardRef<HTMLDivElement, TabVProps>((props, ref) => {
         >
             {showDivider && <div className="tab-divider" />}
             <div className="tab-inner">
+                {badges?.length || flagColor ? (
+                    <TabBadges badges={badges} flagColor={flagColor} />
+                ) : (
+                    <i
+                        aria-hidden="true"
+                        className={clsx(
+                            "tab-icon",
+                            makeIconClass(icon, false, { defaultIcon: "regular@rectangle-terminal" })
+                        )}
+                        style={{ color: iconColor }}
+                    />
+                )}
                 <div
                     ref={editableRef}
                     className={clsx("name", { focused: isEditable })}
+                    title={isEditable ? undefined : label}
                     contentEditable={isEditable}
                     onDoubleClick={handleRenameTab}
                     onBlur={handleBlur}
                     onKeyDown={handleKeyDown}
                     suppressContentEditableWarning={true}
                 >
-                    {displayName}
+                    {isEditable ? originalName : label}
                 </div>
-                <TabBadges badges={badges} flagColor={flagColor} />
                 <Button
                     className="ghost grey close"
                     onClick={onClose}
                     onMouseDown={handleMouseDownOnClose}
                     title="Close Tab"
                 >
-                    <i className="fa fa-solid fa-xmark" />
+                    <i className="fa-sharp fa-regular fa-xmark" />
                 </Button>
             </div>
         </div>
@@ -245,11 +258,9 @@ const TabInner = forwardRef<HTMLDivElement, TabProps>((props, ref) => {
         firstBlockId ? env.wos.getWaveObjectAtom<Block>(makeORef("block", firstBlockId)) : NullAtom
     ) as Block;
     const firstBlockConn = firstBlock?.meta?.connection as string;
-    const tabDisplayName = getTabDisplayName(
-        tabData?.name,
-        firstBlock?.meta,
-        isLocalConnName(firstBlockConn) ? getLocalHomeDir() : null
-    );
+    const homeDir = isLocalConnName(firstBlockConn) ? getLocalHomeDir() : null;
+    const tabDisplayName = getTabDisplayName(tabData?.name, firstBlock?.meta, homeDir);
+    const { icon, label } = tabLabel(tabData?.name, firstBlock?.meta, homeDir);
 
     const rawFlagColor = tabData?.meta?.["tab:flagcolor"];
     let flagColor: string | null = null;
@@ -300,12 +311,12 @@ const TabInner = forwardRef<HTMLDivElement, TabProps>((props, ref) => {
         (newName: string) => {
             setTimeout(() => refocusNode(null), 10);
             // leaving the auto label untouched must not freeze it as a manual name
-            if (newName === tabDisplayName && isDefaultTabName(tabData?.name)) {
+            if (newName === tabDisplayName) {
                 return;
             }
             fireAndForget(() => env.rpc.UpdateTabNameCommand(TabRpcClient, id, newName));
         },
-        [id, env, tabDisplayName, tabData?.name]
+        [id, env, tabDisplayName]
     );
 
     return (
@@ -313,6 +324,9 @@ const TabInner = forwardRef<HTMLDivElement, TabProps>((props, ref) => {
             ref={ref}
             tabId={id}
             tabName={tabDisplayName}
+            label={label}
+            icon={tabData?.meta?.icon ?? icon}
+            iconColor={tabData?.meta?.["icon:color"] ?? firstBlock?.meta?.["icon:color"]}
             active={active}
             showDivider={showDivider}
             isDragging={isDragging}

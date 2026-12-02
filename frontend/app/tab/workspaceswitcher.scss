@@ -1,29 +1,47 @@
 // Copyright 2024, Command Line Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-.workspace-switcher-button {
+.wave-button.ghost.workspace-switcher-button {
     display: flex;
-    height: 22px;
-    padding: 0px 12px;
-    justify-content: flex-end;
     align-items: center;
-    gap: 12px;
-    border-radius: 6px;
-    margin-right: 6px;
-    margin-bottom: 4px;
-    box-sizing: border-box;
-    background-color: rgb(from var(--main-text-color) r g b / 0.1) !important;
+    height: 28px;
+    gap: 7px;
+    padding: 0 8px;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--chrome-text);
+    margin-right: 4px;
+    transition: none;
 
-    &:hover {
-        background-color: rgb(from var(--main-text-color) r g b / 0.14) !important;
+    &:hover,
+    &.is-active {
+        background: var(--chrome-hover);
+        color: var(--chrome-text);
     }
 
     .workspace-icon {
         width: 15px;
-        height: 15px;
-        display: flex;
-        align-items: center;
-        justify-content: center;
+        color: var(--chrome-accent);
+    }
+
+    .workspace-name {
+        display: none;
+        font-size: 12px;
+        font-weight: 600;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 116px;
+    }
+
+    .fa-chevron-down {
+        font-size: 9px;
+        color: var(--chrome-secondary);
+    }
+}
+
+@media (min-width: 525px) {
+    .tab-bar-wrapper .wave-button.workspace-switcher-button .workspace-name {
+        display: block;
     }
 }
 

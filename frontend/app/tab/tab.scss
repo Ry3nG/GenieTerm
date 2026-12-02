@@ -3,89 +3,95 @@
 
 .tab {
     position: absolute;
-    width: 130px;
-    height: calc(100% - 3px);
-    padding: 0 0 0 0;
-    box-sizing: border-box;
-    font-weight: bold;
-    color: var(--secondary-text-color);
+    width: 184px;
+    height: 100%;
+    color: var(--chrome-secondary);
     opacity: 0;
     display: flex;
     align-items: center;
     justify-content: center;
 
-    .tab-divider {
-        position: absolute;
-        left: 0;
-        width: 1px;
-        height: 14px;
-        background: rgb(from var(--main-text-color) r g b / 0.2);
-    }
-
     .tab-inner {
         position: relative;
-        width: calc(100% - 6px);
+        width: calc(100% - 4px);
         height: 100%;
-        white-space: nowrap;
-        border-radius: 8px;
+        display: flex;
+        align-items: center;
+        padding: 0 24px 0 29px;
+        border: 1px solid transparent;
+        border-radius: 7px;
+    }
+
+    .tab-icon {
+        position: absolute;
+        left: 7px;
+        width: 16px;
+        font-size: 13px;
+        text-align: center;
     }
 
     &.animate {
-        transition:
-            transform 0.3s ease,
-            background-color 0.3s ease-in-out;
+        transition: transform 0.3s ease;
     }
 
     &.active {
         .tab-inner {
-            border-color: transparent;
-            border-radius: 8px;
-            background: rgb(from var(--main-text-color) r g b / 0.1);
+            background: var(--chrome-raised);
+            border-color: var(--chrome-line);
+        }
+
+        .tab-icon {
+            color: var(--chrome-accent);
         }
 
         .name {
-            color: rgba(255, 255, 255, 1);
+            color: var(--chrome-text);
             font-weight: 600;
+        }
+
+        .close {
+            visibility: visible;
         }
     }
 
     .name {
-        position: absolute;
-        top: 50%;
-        left: 50%;
-        transform: translate3d(-50%, -50%, 0);
+        width: 100%;
+        min-width: 0;
+        white-space: pre;
         user-select: none;
         z-index: var(--zindex-tab-name);
-        font-size: 11px;
+        font-size: 12px;
         font-weight: 500;
-        text-shadow: 0px 0px 4px rgb(from var(--main-bg-color) r g b / 0.25);
         overflow: hidden;
-        width: calc(100% - 10px);
         text-overflow: ellipsis;
-        text-align: center;
 
         &.focused {
-            outline: none;
-            border: 1px solid rgb(from var(--main-text-color) r g b / 0.179);
-            padding: 2px 6px;
+            outline: 1px solid var(--chrome-accent);
             border-radius: 2px;
+            text-overflow: clip;
+            user-select: text;
         }
     }
 
-    .wave-button {
+    .tab-inner .wave-button.close {
         position: absolute;
-        top: 50%;
         right: 4px;
-        transform: translate3d(0, -50%, 0);
         width: 20px;
         height: 20px;
+        font-size: 11px;
         display: flex;
         align-items: center;
         justify-content: center;
         cursor: pointer;
         z-index: var(--zindex-tab-name);
-        padding: 1px 2px;
-        transition: none !important;
+        padding: 0;
+        border-radius: 5px;
+        color: var(--chrome-secondary);
+        transition: none;
+        &:hover {
+            color: var(--chrome-text);
+            background: var(--chrome-hover);
+        }
     }
 
     .close {
@@ -93,35 +99,17 @@
     }
 }
 
-// Only apply hover effects when not in nohover mode. This prevents the previously-hovered tab from remaining hovered while a tab view is not mounted.
-body:not(.nohover) .tab:hover + .tab,
-body:not(.nohover) .tab.dragging + .tab {
-    .tab-divider {
-        display: none;
-    }
-}
-
 body:not(.nohover) .tab:hover,
 body:not(.nohover) .tab.dragging {
-    .tab-divider {
-        display: none;
+    &:not(.active) .tab-inner {
+        background: rgb(from var(--chrome-hover) r g b / 0.6);
+        border-color: var(--chrome-line);
+        color: var(--chrome-text);
     }
 
-    .tab-inner {
-        border-color: transparent;
-        background: rgb(from var(--main-text-color) r g b / 0.1);
-    }
     .close {
         visibility: visible;
-        &:hover {
-            color: var(--main-text-color);
-        }
     }
-}
-
-// When in nohover mode, always show the close button on the active tab. This prevents the close button of the active tab from flickering when nohover is toggled.
-body.nohover .tab.active .close {
-    visibility: visible;
 }
 
 @keyframes expandWidthAndFadeIn {
@@ -138,4 +126,3 @@ body.nohover .tab.active .close {
 .tab.new-tab {
     animation: expandWidthAndFadeIn 0.1s forwards;
 }
-

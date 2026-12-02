@@ -3,6 +3,7 @@
 
 import { waveEventSubscribeSingle } from "@/app/store/wps";
 import { RpcApi } from "@/app/store/wshclientapi";
+import { widgetsVisible } from "@/app/workspace/widgetfilter";
 import * as electron from "electron";
 import { fireAndForget } from "../frontend/util/util";
 import { unamePlatform } from "./emain-platform";
@@ -310,7 +311,9 @@ function makeViewMenu(
                     if (!workspaceId) return;
                     const oref = `workspace:${workspaceId}`;
                     const meta = await RpcApi.GetMetaCommand(ElectronWshClient, { oref });
-                    const current = meta?.["layout:widgetsvisible"] ?? true;
+                    const current =
+                        meta?.["layout:widgetsvisible"] ??
+                        widgetsVisible(undefined, workspaceId, await RpcApi.GetFullConfigCommand(ElectronWshClient));
                     await RpcApi.SetMetaCommand(ElectronWshClient, {
                         oref,
                         meta: { "layout:widgetsvisible": !current },

@@ -40,9 +40,8 @@ export const ConnectionButton = React.memo(
             let titleText = null;
             let shouldSpin = false;
             let connDisplayName: string = null;
-            let extraDisplayNameClassName = "";
             if (isLocal) {
-                color = "var(--color-secondary)";
+                color = isTerminalBlock ? "var(--pane-icon-color)" : "var(--color-secondary)";
                 if (connection === "local:gitbash") {
                     titleText = "Connected to Git Bash";
                     connDisplayName = "Git Bash";
@@ -53,12 +52,14 @@ export const ConnectionButton = React.memo(
                     }
                     if (isTerminalBlock) {
                         connDisplayName = localName;
-                        extraDisplayNameClassName = "text-muted group-hover:text-secondary";
                     }
                 }
                 connIconElem = (
                     <i
-                        className={util.cn(util.makeIconClass("laptop", false), "fa-stack-1x mr-[2px]")}
+                        className={util.cn(
+                            util.makeIconClass(isTerminalBlock ? "square-terminal" : "laptop", false),
+                            "fa-stack-1x mr-[2px]"
+                        )}
                         style={{ color: color }}
                     />
                 );
@@ -119,7 +120,10 @@ export const ConnectionButton = React.memo(
                     <div
                         ref={ref}
                         data-onboarding={OnboardingAnchor.ConnectionButton}
-                        className="group flex items-center flex-nowrap overflow-hidden text-ellipsis min-w-0 font-normal text-primary rounded-sm hover:bg-highlightbg cursor-pointer"
+                        className={util.cn(
+                            "group flex items-center flex-nowrap overflow-hidden text-ellipsis min-w-0 font-normal text-primary rounded-sm hover:bg-highlightbg cursor-pointer",
+                            isTerminalBlock && "terminal-connection"
+                        )}
                         onClick={clickHandler}
                         title={titleText}
                     >
@@ -139,14 +143,7 @@ export const ConnectionButton = React.memo(
                             />
                         </span>
                         {connDisplayName ? (
-                            <div
-                                className={util.cn(
-                                    "flex-[1_2_auto] overflow-hidden pr-1 ellipsis",
-                                    extraDisplayNameClassName
-                                )}
-                            >
-                                {connDisplayName}
-                            </div>
+                            <div className="flex-[1_2_auto] overflow-hidden pr-1 ellipsis">{connDisplayName}</div>
                         ) : isLocal ? null : (
                             <div className="flex-[1_2_auto] overflow-hidden pr-1 ellipsis">
                                 {configuredDisplayName || connection}

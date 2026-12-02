@@ -9,6 +9,7 @@ import { atoms, getOrefMetaKeyAtom, getSettingsKeyAtom } from "@/store/global";
 import * as jotai from "jotai";
 import { ImperativePanelGroupHandle, ImperativePanelHandle } from "react-resizable-panels";
 import { debounce } from "throttle-debounce";
+import { widgetsVisible } from "./widgetfilter";
 
 const VTabBar_DefaultWidth = 220;
 const VTabBar_MinWidth = 110;
@@ -43,14 +44,10 @@ class WorkspaceLayoutModel {
         this.vtabWidth = VTabBar_DefaultWidth;
         this.vtabVisible = false;
         this.panelVisibleAtom = jotai.atom(false);
-        // The widget rail is shown by default: since 1.0 it only holds the three core surfaces
-        // (Terminal, Files, Host), and each is also in the command palette. "View: Toggle Widgets
-        // Bar" hides it per workspace.
-        this.widgetsSidebarVisibleAtom = jotai.atom(
-            (get) =>
-                get(getOrefMetaKeyAtom(WOS.makeORef("workspace", this.getWorkspaceId()), "layout:widgetsvisible")) ??
-                true
-        );
+        this.widgetsSidebarVisibleAtom = jotai.atom((get) => {
+            const ws = get(atoms.workspace);
+            return widgetsVisible(ws?.meta?.["layout:widgetsvisible"], ws?.oid, get(atoms.fullConfigAtom));
+        });
         this.initializeFromMeta();
 
         this.handleWindowResize = this.handleWindowResize.bind(this);

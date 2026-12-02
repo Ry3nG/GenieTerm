@@ -18,7 +18,6 @@ import { atom, PrimitiveAtom, useAtom, useAtomValue, useSetAtom } from "jotai";
 import { splitAtom } from "jotai/utils";
 import { OverlayScrollbarsComponent } from "overlayscrollbars-react";
 import { CSSProperties, forwardRef, useCallback, useEffect } from "react";
-import WorkspaceSVG from "../asset/workspace.svg";
 import { IconButton } from "../element/iconbutton";
 import { makeORef } from "../store/wos";
 import { waveEventSubscribeSingle } from "../store/wps";
@@ -96,10 +95,10 @@ const WorkspaceSwitcher = forwardRef<HTMLDivElement>((_, ref) => {
 
     const isActiveWorkspaceSaved = !!(activeWorkspace.name && activeWorkspace.icon);
 
-    const workspaceIcon = isActiveWorkspaceSaved ? (
+    const workspaceIcon = activeWorkspace.icon ? (
         <i className={makeIconClass(activeWorkspace.icon, false)} style={{ color: activeWorkspace.color }}></i>
     ) : (
-        <WorkspaceSVG />
+        <i className="fa-solid fa-layer-group" style={{ color: activeWorkspace.color }} />
     );
 
     const saveWorkspace = () => {
@@ -118,13 +117,17 @@ const WorkspaceSwitcher = forwardRef<HTMLDivElement>((_, ref) => {
             ref={ref}
         >
             <PopoverButton
-                className="workspace-switcher-button grey"
-                as="div"
+                className="workspace-switcher-button ghost grey"
+                aria-label={"Workspace Switcher" + (activeWorkspace.name ? ", " + activeWorkspace.name : "")}
                 onClick={() => {
                     fireAndForget(updateWorkspaceList);
                 }}
             >
-                <span className="workspace-icon">{workspaceIcon}</span>
+                <span aria-hidden="true" className="workspace-icon">
+                    {workspaceIcon}
+                </span>
+                <span className="workspace-name">{activeWorkspace.name || "Workspace"}</span>
+                <i aria-hidden="true" className="fa-solid fa-chevron-down" />
             </PopoverButton>
             <PopoverContent className="workspace-switcher-content">
                 <div className="title">{isActiveWorkspaceSaved ? "Switch workspace" : "Open workspace"}</div>

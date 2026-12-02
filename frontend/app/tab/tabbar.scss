@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 .tab-bar-wrapper {
-    padding-top: 3px;
+    padding-bottom: 2px;
     position: relative;
     user-select: none;
     display: flex;
@@ -12,7 +12,7 @@
     -webkit-app-region: drag;
     height: max(33px, calc(33px * var(--zoomfactor-inv)));
     backdrop-filter: blur(20px);
-    background: rgba(0, 0, 0, 0.35);
+    background: rgb(from var(--chrome-canvas) r g b / 0.35);
     flex-shrink: 0;
 
     button {
@@ -21,16 +21,16 @@
 
     .tabs-wrapper {
         transition: var(--tabs-wrapper-transition);
-        height: 26px;
+        height: 28px;
     }
 
     .tab-bar {
         position: relative; // Needed for absolute positioning of child tabs
         display: flex;
         flex-direction: row;
-        height: 27px;
+        height: 28px;
         -webkit-app-region: no-drag;
-        margin-bottom: 1px;
+        min-width: 0;
     }
 
     .pinned-tab-spacer {
@@ -40,10 +40,21 @@
         border: 1px solid var(--border-color);
     }
 
+    .add-tab,
+    .workspace-shortcuts button {
+        height: 28px;
+        border-radius: 7px;
+        color: var(--chrome-secondary);
+        font-size: 14px;
+
+        &:hover {
+            background: var(--chrome-hover);
+            color: var(--chrome-text);
+        }
+    }
+
     .add-tab {
-        padding: 0 10px;
-        height: 27px;
-        margin-bottom: 2px;
+        margin: 0 2px;
     }
 
     // Customize scrollbar styles

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Tooltip } from "@/app/element/tooltip";
+import { OnboardingAnchor } from "@/app/onboarding/onboarding-events";
 import { ContextMenuModel } from "@/app/store/contextmenu";
 import {
     atoms,
@@ -12,11 +13,12 @@ import {
     refocusNode,
     WOS,
 } from "@/app/store/global";
-import { getAppCommands, getNewBlockCommands } from "@/app/store/keymodel";
+import { getAppCommands, getNewBlockCommands, toggleWidgetsBar } from "@/app/store/keymodel";
 import { modalsModel } from "@/app/store/modalmodel";
 import type { TermViewModel } from "@/app/view/term/term-model";
 import { fireAndForget } from "@/util/util";
 import { memo } from "react";
+import { widgetsVisible } from "./widgetfilter";
 import { ActionSlotWidth, splitShortcuts } from "./workspace-action-layout";
 
 function tryPaneAction(blockId: string, action: "ssh" | "history"): boolean {
@@ -91,10 +93,24 @@ function showMore(slots: number, event: React.MouseEvent) {
             if (ExtraCommands.has(command.id)) menu.push({ label: command.label, click: command.run });
         }
     }
+    const ws = globalStore.get(atoms.workspace);
+    const config = globalStore.get(atoms.fullConfigAtom);
+    if (!config?.settings?.["app:hidesidebar"]) {
+        menu.push(
+            { type: "separator" },
+            {
+                label: "Show Widgets Bar",
+                type: "checkbox",
+                checked: widgetsVisible(ws?.meta?.["layout:widgetsvisible"], ws?.oid, config),
+                click: toggleWidgetsBar,
+            }
+        );
+    }
     ContextMenuModel.getInstance().showContextMenu(menu, event);
 }
 
 const More = { id: "more", label: "More", icon: "ellipsis" };
+const Anchors = { "block:new-host": OnboardingAnchor.WidgetHost, "block:new-files": OnboardingAnchor.WidgetFiles };
 
 export const WorkspaceActions = memo(({ slots }: { slots: number }) => (
     <div
@@ -120,6 +136,7 @@ export const WorkspaceActions = memo(({ slots }: { slots: number }) => (
             >
                 <button
                     type="button"
+                    data-onboarding={Anchors[id]}
                     aria-label={label}
                     aria-haspopup={id === "more" ? "menu" : undefined}
                     className="flex h-[26px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[14px] text-secondary hover:bg-hoverbg hover:text-primary focus-visible:outline-2 focus-visible:outline-accent"
