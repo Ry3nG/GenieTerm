@@ -184,8 +184,8 @@ async function measure(kind, tabs, run) {
     report.outputCpuSeconds = cpuDelta(before, after);
     report.cpuBefore = before;
     report.cpuAfter = after;
-    if (args.pixels) {
-      const pixelReady = join(home, "pixels.json");
+    for (let attempt = 0; args.pixels && attempt < 3; attempt++) {
+      const pixelReady = join(home, "pixels-" + attempt + ".json");
       try {
         const placement = await exec(windowProbe, [String(s.app.pid), "--position", String(display.windowID)], { timeout: 10000 });
         report.geometry.beforePixelPaint = JSON.parse(placement.stdout);
@@ -207,6 +207,12 @@ async function measure(kind, tabs, run) {
           }
         }
       }
+      // The desktop can redirect synthetic keys. Retry only when input never
+      // reached the workload, and retain the complete failed probe diagnostics.
+      const missed = report.pixels?.error?.match(/^Key (\d+):/);
+      if (!missed || !report.pixelWorkload || report.pixelWorkload.inputBytes >= Number(missed[1]) || attempt === 2) break;
+      (report.missedKeyProbes ??= []).push({ error: report.pixels.error, workload: report.pixelWorkload });
+      await sleep(350);
     }
   } catch (e) { report.error = e.message; }
   finally {

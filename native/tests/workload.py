@@ -95,7 +95,7 @@ def pixels(fd, ready):
             input_bytes += len(key)
             if key in (b"q", b"\x03", b""):
                 return
-            if key == b"x":
+            if key == b"1":
                 green = not green
                 paint(fd, green)
                 repaints += 1

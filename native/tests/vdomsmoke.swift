@@ -56,3 +56,72 @@ func testVDOM(client: WaveClient) async throws {
     guard fetchedStyle, clicks == 1 else { throw WaveError("App style or interaction failed.") }
     print("VDOM render, scoped stylesheet and event round-trip passed.")
 }
+
+@MainActor
+func testVDOMContexts(_ manager: WorkspaceManager, window: WorkspaceWindow) async throws {
+    guard let tab = window.active, let pane = tab.focusedPane, let term = pane.terminal else {
+        throw WaveError("Missing VDOM parent terminal.")
+    }
+    let client = manager.client
+    let source = "proc:" + UUID().uuidString.lowercased()
+    client.registerRoute(source)
+    let previous = client.handleRequest
+    var rendered = Set<String>()
+    client.handleRequest = { command, data, route in
+        if route == source, command == "vdomrender", let id = (data as? ToolData)?["blockid"] as? String {
+            rendered.insert(id)
+            return ["type": "backendupdate", "blockid": id] as ToolData
+        }
+        return try await previous?(command, data, route) ?? NSNull()
+    }
+    defer { client.handleRequest = previous; client.unregisterRoute(source) }
+    func create(_ target: ToolData, persist: Bool = true) async throws -> String {
+        let args: ToolData = ["target": target, "persist": persist, "_nativeSource": source]
+        let result = try await manager.request("vdomcreatecontext", data: args, route: "feblock:" + pane.id)
+        guard let ref = result as? String, ref.hasPrefix("block:") else { throw WaveError("Missing app ORef.") }
+        return String(ref.dropFirst(6))
+    }
+    func wait(_ message: String, _ test: () -> Bool) async throws {
+        for _ in 0..<400 {
+            if test() { return }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        throw WaveError("VDOM timed out: " + message)
+    }
+    let count = tab.panes.count
+    let separate = try await create(["newblock": true, "magnified": true])
+    try await wait("magnified block") { tab.layout.visibleRoot?.blockID == separate && rendered.contains(separate) }
+    _ = try await client.rpc("deleteblock", ["blockid": separate])
+    try await wait("separate close") { tab.panes.count == count && pane.window === window }
+    let toolbar = try await create(["toolbar": ["toolbar": true, "height": "3em"]])
+    let inline = try await create([:], persist: false)
+    try await wait("both children rendered") { rendered.isSuperset(of: [inline, toolbar]) }
+    guard pane.apps[.toolbar]?.frame.height == 48, pane.inlineApp?.id == inline, term.window == nil,
+          tab.panes.count == count else { throw WaveError("App subblocks changed the layout or hid the toolbar.") }
+    pane.apps[.inline]?.action?(false)
+    try await wait("switch to terminal") { term.window === window }
+    pane.apps[.inline]?.action?(false)
+    try await wait("switch to app") { term.window == nil }
+    let wrongSource = "proc:" + UUID().uuidString.lowercased()
+    let route = "feblock:" + inline
+    _ = try await manager.request("vdomasyncinitiation", data: ["_nativeSource": source], route: route)
+    if (try? await manager.request("vdomasyncinitiation", data: ["_nativeSource": wrongSource], route: route)) != nil {
+        throw WaveError("Another process updated the app.")
+    }
+    let replacement = try await create([:], persist: false)
+    let parent = try await manager.object("block:" + pane.id)
+    guard Set(parent["subblockids"] as? [String] ?? []) == [toolbar, replacement] else {
+        throw WaveError("Replacing one context must delete only that child.")
+    }
+    try await client.subscribed()
+    client.unregisterRoute(source)
+    try await wait("process exit") { pane.apps[.inline] == nil && term.window === window }
+    guard pane.apps[.toolbar]?.id == toolbar else { throw WaveError("Persistent app lost.") }
+    manager.removeApp(.toolbar, from: pane)
+    await manager.reconcileApps(pane)
+    guard pane.apps[.toolbar]?.id == toolbar else { throw WaveError("Persistent app did not restore.") }
+    try await client.subscribed()
+    _ = try await client.rpc("deletesubblock", ["blockid": toolbar])
+    try await wait("external child close") { pane.apps.isEmpty && pane.meta[AppSlot.toolbar.rawValue] == nil }
+    print("VDOM separate, inline and toolbar contexts passed ownership, replacement, process exit and restore.")
+}

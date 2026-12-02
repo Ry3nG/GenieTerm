@@ -57,6 +57,9 @@ cp build/icon.icns "$app/Contents/Resources/GenieTerm.icns"
 cp LICENSE NOTICE ACKNOWLEDGEMENTS.md "$app/Contents/Resources/"
 node native/build-commands.mjs "$app/Contents/Resources"
 node native/build-vdom.mjs "$app/Contents/Resources"
+node native/build-editor.mjs "$app/Contents/Resources"
+cp node_modules/mermaid/dist/mermaid.min.js "$app/Contents/Resources/mermaid.js"
+cp node_modules/mermaid/LICENSE "$app/Contents/Resources/Mermaid-License.txt"
 "$cargo" metadata --locked --offline --format-version 1 --filter-platform "$rust_arch-apple-darwin" \
     --manifest-path native/Cargo.toml > "$stage/crates.json"
 node - "$stage/crates.json" > "$app/Contents/Resources/Rust-Licenses.txt" <<'JS'

@@ -36,16 +36,20 @@ enum FileText {
             var marker = ""
             var depth = 0
             var row: Int?
+            var heading: Int?
+            var diagram = false
             let style = NSMutableParagraphStyle()
             style.paragraphSpacing = 7
             style.lineSpacing = 2
             for element in components {
                 switch element.kind {
                 case .header(let level):
+                    heading = level
                     bold = true
                     pointSize = size * [1.8, 1.5, 1.3, 1.2, 1.1, 1][max(0, min(5, level - 1))]
                     style.paragraphSpacingBefore = 10
-                case .codeBlock:
+                case .codeBlock(let language):
+                    diagram = language?.lowercased() == "mermaid"
                     code = true
                     style.paragraphSpacing = 0
                 case .listItem(let ordinal):
@@ -85,11 +89,18 @@ enum FileText {
                 previousRow = row
             }
             if code { attributes[.backgroundColor] = NSColor.quaternaryLabelColor }
+            if let heading { attributes[.markdownHeading] = heading }
+            if diagram { attributes[.markdownDiagram] = true }
             if inline.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            if let link = run.link, ["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") {
+            if let link = run.link, link.absoluteString.hasPrefix("#") ||
+                ["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") {
                 attributes[.link] = link
             }
-            let text = inline.contains(.softBreak) ? " " : String(parsed[run.range].characters)
+            var text = inline.contains(.softBreak) ? " " : String(parsed[run.range].characters)
+            if let image = run.imageURL {
+                attributes[.markdownImage] = image
+                if text == "\u{fffc}" { text = "[Image]" }
+            }
             result.append(NSAttributedString(string: text, attributes: attributes))
         }
         return result

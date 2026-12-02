@@ -75,6 +75,8 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     private var entries: [FileEntry] = []
     private(set) var visible: [FileEntry] = []
     private(set) var editor: NSTextView?
+    private(set) var advanced: AdvancedEditor?
+    private var switchingEditor = false
     private var original: Data?
     private var pageIndex: Int64?
     private var pageCount: Int64 { max(0, (current?.size ?? 1) - 1) / NativeFileStore.pageSize + 1 }
@@ -195,8 +197,8 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     private func updateButtons() {
         backButton.isEnabled = cursor > 0
         nextButton.isEnabled = cursor + 1 < history.count
-        saveButton.isHidden = editor == nil || !editing || current?.readOnly == true
-        saveButton.isEnabled = dirty && !saving
+        saveButton.isHidden = !editing || current?.readOnly == true
+        saveButton.isEnabled = dirty && !saving && !switchingEditor
         let canEditPage = pageIndex != nil && (current?.size ?? Int64.max) <= NativeFileStore.editLimit
         toggleButton.isHidden = (original == nil && !canEditPage) || current?.readOnly == true
         toggleButton.image = NSImage(systemSymbolName: editing ? "eye" : "pencil", accessibilityDescription: nil)
@@ -217,6 +219,12 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     @objc private func togglePreview() { navigate(location, edit: !editing) }
 
     func navigate(_ target: FileLocation, edit: Bool? = nil, index: Int? = nil, persist: Bool = true) {
+        if advanced != nil, !saving, !switchingEditor {
+            Task {
+                if await switchEditor(advanced: false) { navigate(target, edit: edit, index: index, persist: persist) }
+            }
+            return
+        }
         guard !disposed, mayLeaveEditor() else { address.stringValue = location.display; return }
         let edit = edit ?? (codeEditor ? true : nil)
         reading?.cancel()
@@ -234,7 +242,8 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
                 let entry = info ?? FileEntry(target)
                 let list = entry.directory ? try await self.store.list(entry.location) : []
                 var bytes: Data?
-                let previewLimit = edit == true ? NativeFileStore.editLimit : 2 * 1024 * 1024
+                let tabular = (entry.location.path as NSString).pathExtension.lowercased() == "csv"
+                let previewLimit = edit == true || tabular ? NativeFileStore.editLimit : 2 * 1024 * 1024
                 var page: String?
                 if !entry.directory && entry.size > previewLimit {
                     page = try await self.store.page(entry, index: 0)
@@ -274,7 +283,10 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
                     let ext = (self.location.path as NSString).pathExtension.lowercased()
                     let formatted = ["md", "markdown", "csv", "svg", "html"].contains(ext)
                     self.editing = (edit ?? !formatted) && !entry.readOnly
-                    if !self.editing && formatted && !["md", "markdown"].contains(ext) {
+                    if !self.editing && tabular {
+                        if let table = NativeCSVView(text: text) { self.show(table) }
+                        else { self.showText(text, markdown: false) }
+                    } else if !self.editing && formatted && !["md", "markdown"].contains(ext) {
                         try self.showPreview(entry, bytes: bytes)
                     } else {
                         self.showText(text, markdown: !self.editing && ["md", "markdown"].contains(ext))
@@ -306,9 +318,9 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
             message("Page \(pageIndex + 1) of \(pageCount)  ·  \(Self.bytes(current.size))  ·  Search this page only" +
                     (current.size > NativeFileStore.editLimit ? "  ·  10 MB edit limit" : ""))
         }
-        else if dirty { message("Unsaved changes") }
+        else if dirty { message(advanced == nil ? "Unsaved changes" : "Monaco  ·  Unsaved changes") }
         else if let current {
-            message(Self.bytes(current.size) + (current.readOnly ? "  ·  Read-only" : ""))
+            message((advanced == nil ? "" : "Monaco  ·  ") + Self.bytes(current.size) + (current.readOnly ? "  ·  Read-only" : ""))
         }
     }
 
@@ -418,6 +430,10 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
            let formatted = try? FileText.markdown(text, size: view.font?.pointSize ?? 13) {
             view.isRichText = true
             view.textStorage?.setAttributedString(formatted)
+            view.isEditable = false
+            view.isSelectable = true
+            show(MarkdownPreview(scroll: scroll, text: view, directory: location.local ? location.parent.url : nil))
+            return
         }
         view.isEditable = editing
         view.isSelectable = true
@@ -467,24 +483,100 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     }
 
     func textDidChange(_ notification: Notification) {
+        edited()
+    }
+
+    private func edited() {
         guard editing else { return }
         dirty = true
         updateButtons()
         describe()
     }
 
+    private var editorSettings: [String: Any] { settings.merging(meta) { _, override in override } }
+    private var draft: String? { advanced?.text ?? editor?.string }
+
+    @objc private func toggleAdvanced() {
+        let enable = advanced == nil
+        Task { await switchEditor(advanced: enable) }
+    }
+
+    @discardableResult
+    func switchEditor(advanced enable: Bool) async -> Bool {
+        guard !disposed, editing, !switchingEditor, !saving, reading == nil else { return false }
+        guard editor?.hasMarkedText() != true else { message("Finish composing text and try again."); return false }
+        if enable == (advanced != nil) { return true }
+        switchingEditor = true
+        updateButtons()
+        defer { switchingEditor = false; updateButtons() }
+        do {
+            if let advanced {
+                let selection = try await advanced.snapshot(freeze: true)
+                guard !disposed, self.advanced === advanced else { return false }
+                restoreEditor(advanced)
+                self.editor?.setSelectedRange(selection)
+                self.editor?.scrollRangeToVisible(selection)
+            } else {
+                guard let editor else { return false }
+                message("Opening Monaco…")
+                editor.isEditable = false
+                let view = AdvancedEditor(text: editor.string)
+                advanced = view
+                try await view.start(name: location.name, settings: editorSettings, selection: editor.selectedRange())
+                guard !disposed else { return false }
+                view.onEdit = { [weak self] in self?.edited() }
+                view.onSave = { [weak self] in self?.saveDocument(nil) }
+                view.onTermination = { [weak self] in
+                    guard let self, let active = self.advanced else { return }
+                    self.restoreEditor(active)
+                    self.updateButtons()
+                    self.message("Monaco stopped. Restored the last received edits.", error: true)
+                }
+                editor.delegate = nil
+                self.editor = nil
+                show(view)
+            }
+            focus()
+            describe()
+            return true
+        } catch {
+            if enable {
+                advanced?.dispose()
+                advanced = nil
+                editor?.isEditable = true
+            }
+            message(error.localizedDescription, error: true)
+            return false
+        }
+    }
+
+    private func restoreEditor(_ view: AdvancedEditor) {
+        let text = view.text
+        view.dispose()
+        advanced = nil
+        showText(text, markdown: false)
+        dirty = current == nil || Data(text.utf8) != original
+    }
+
     @objc func saveDocument(_ sender: Any?) {
-        guard dirty, editing, !saving, reading == nil else { return }
+        guard editing, !saving, reading == nil else { return }
         Task { await save() }
     }
 
     func save() async {
-        guard !saving, reading == nil, dirty, let editor, editing else { return }
+        guard !disposed, !switchingEditor, !saving, reading == nil, dirty || advanced != nil, editing else { return }
         saving = true
         updateButtons()
         defer { saving = false; updateButtons() }
-        let bytes = Data(editor.string.utf8)
         do {
+            if let advanced {
+                _ = try await advanced.snapshot()
+                guard !disposed, self.advanced === advanced else { return }
+            }
+            guard let text = draft else { return }
+            let bytes = Data(text.utf8)
+            if current != nil && original == bytes { dirty = false; describe(); return }
+            dirty = true
             if location.local && location.parent.url.standardizedFileURL.path == client.configDirectory.standardizedFileURL.path
                 && ["settings.json", "connections.json", "termthemes.json"].contains(location.name) {
                 guard (try? JSONSerialization.jsonObject(with: bytes)) is [String: Any] else {
@@ -503,6 +595,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
                 case .alertThirdButtonReturn:
                     try await store.save(location, bytes: bytes, baseline: current, original: original, force: true)
                 case .alertSecondButtonReturn:
+                    if let advanced { restoreEditor(advanced) }
                     dirty = false
                     saving = false
                     navigate(location, edit: true)
@@ -512,7 +605,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
             }
             original = bytes
             current = try await store.stat(location)
-            dirty = Data(editor.string.utf8) != bytes
+            dirty = draft.map { Data($0.utf8) } != bytes
             describe()
         } catch {
             message("Save failed. " + error.localizedDescription, error: true)
@@ -520,16 +613,25 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     }
 
     private func mayLeaveEditor() -> Bool {
-        if saving || mutating { message("Wait for the current file operation to finish."); return false }
-        if !dirty { return true }
-        if current != nil, let editor, Data(editor.string.utf8) == original { dirty = false; return true }
+        if saving || mutating || switchingEditor { message("Wait for the current file operation to finish."); return false }
+        // canClose is synchronous. A WebKit edit notification may still be in
+        // flight, so always request a decision before closing an advanced editor.
+        if advanced == nil {
+            if !dirty { return true }
+            if current != nil, let editor, Data(editor.string.utf8) == original { dirty = false; return true }
+        }
         let alert = NSAlert()
         alert.messageText = "Save changes to “\(location.name)”?"
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Keep Editing")
         alert.addButton(withTitle: "Discard Changes")
         switch alert.runModal() {
-        case .alertFirstButtonReturn: saveDocument(nil); return false
+        case .alertFirstButtonReturn:
+            Task {
+                if advanced != nil, !(await switchEditor(advanced: false)) { return }
+                await save()
+            }
+            return false
         case .alertThirdButtonReturn: return true
         default: return false
         }
@@ -537,6 +639,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
 
     override func focus() {
         if current?.directory == true { window?.makeFirstResponder(table) }
+        else if let advanced { advanced.focusEditor() }
         else if let editor { window?.makeFirstResponder(editor) }
         else { super.focus() }
     }
@@ -555,6 +658,8 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         super.dispose()
         transfer?.cancel()
         reading?.cancel()
+        advanced?.dispose()
+        advanced = nil
         endPreview()
         editor?.delegate = nil
     }
@@ -570,6 +675,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         meta = next
         settings = values
         if let editor, editing { styleEditor(editor, markdown: false) }
+        advanced?.configure(editorSettings)
         if changed { navigate(Self.path(in: next), edit: requestedEdit, persist: false) }
     }
 }
@@ -603,8 +709,11 @@ extension NativeFilesView {
             add(location.local ? "Copy to Local Folder…" : "Download…", #selector(download), enabled: idle)
             if current?.directory == true { add(location.local ? "Move to Trash…" : "Delete…", #selector(removeSelection), enabled: idle) }
         }
-        if editor != nil {
+        if editor != nil || advanced != nil {
             menu.addItem(.separator())
+            if editing {
+                add(advanced == nil ? "Advanced Editor (Monaco)" : "Basic Editor", #selector(toggleAdvanced), enabled: idle && !switchingEditor)
+            }
             add(pageIndex == nil ? "Find…" : "Find on This Page…", #selector(findText))
             if editing { add("Find and Replace…", #selector(replaceText)) }
             add(pageIndex == nil ? "Go to Line…" : "Go to Page…", #selector(jump))
@@ -628,10 +737,11 @@ extension NativeFilesView {
     }
 
     private func find(_ action: NSTextFinder.Action) {
-        guard let editor else { return }
-        window?.makeFirstResponder(editor)
         let item = NSMenuItem()
         item.tag = Int(action.rawValue)
+        if let advanced { advanced.performTextFinderAction(item); return }
+        guard let editor else { return }
+        window?.makeFirstResponder(editor)
         editor.performTextFinderAction(item)
     }
 
@@ -639,6 +749,7 @@ extension NativeFilesView {
     @objc private func replaceText() { find(.showReplaceInterface) }
 
     @objc private func jump() {
+        if let advanced { advanced.action("editor.action.gotoLine"); return }
         guard let editor else { return }
         if let pageIndex {
             guard let input = ask("Go to page (1–\(pageCount))", value: String(pageIndex + 1), action: "Go") else { return }

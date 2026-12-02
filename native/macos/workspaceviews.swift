@@ -29,6 +29,7 @@ final class BlockPane: NSView {
     let id: String
     var object: [String: Any]
     let body: NSView
+    var apps: [AppSlot: EmbeddedApp] = [:]
     var lifecycle: NativeBlockLifecycle? { body as? NativeBlockLifecycle }
     var terminal: TerminalView? { body as? TerminalView }
     var meta: [String: Any] { object["meta"] as? [String: Any] ?? [:] }
@@ -65,8 +66,8 @@ final class BlockPane: NSView {
         grip.isHidden = !bordered
         grip.frame = NSRect(x: 8, y: bounds.height - 19, width: max(0, bounds.width - 16), height: 16)
         updateTitle()
-        body.frame = NSRect(x: inset, y: inset, width: max(0, bounds.width - 2 * inset),
-                            height: max(0, bounds.height - 2 * inset - header))
+        layoutContent(NSRect(x: inset, y: inset, width: max(0, bounds.width - 2 * inset),
+                            height: max(0, bounds.height - 2 * inset - header)))
     }
     func updateTitle() {
         guard bordered else { return }
@@ -92,7 +93,8 @@ final class BlockPane: NSView {
         }
     }
     func focus() {
-        if let lifecycle { lifecycle.focus() }
+        if let inlineApp { inlineApp.view.focus() }
+        else if let lifecycle { lifecycle.focus() }
         else { window?.makeFirstResponder(body) }
     }
 

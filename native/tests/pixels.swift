@@ -249,6 +249,15 @@ private func measure(_ pid: pid_t, windowID expectedID: CGWindowID?) async throw
         report = try await Task.detached {
             _ = NSRunningApplication(processIdentifier: pid)?.activate(options: [])
             var shown = try frames.wait(for: .red, stage: "Initial terminal paint").color
+            // Focus this PID's already painted terminal. A restored first responder
+            // can otherwise be a tab strip or a browser control.
+            let location = CGPoint(x: scFrame.midX, y: scFrame.midY)
+            for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                let click = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: location, mouseButton: .left)
+                click?.flags = []
+                click?.postToPid(pid)
+            }
+            try await Task.sleep(nanoseconds: 250_000_000)
             var samples: [Double] = []
             var info = mach_timebase_info_data_t()
             mach_timebase_info(&info)
@@ -256,11 +265,12 @@ private func measure(_ pid: pid_t, windowID expectedID: CGWindowID?) async throw
                 // Vary the phase of each key press relative to the display's refresh.
                 try await Task.sleep(nanoseconds: UInt64(55 + i * 17 % 43) * 1_000_000)
                 let source = CGEventSource(stateID: .privateState)
-                guard let down = CGEvent(keyboardEventSource: source, virtualKey: 7, keyDown: true),
-                      let up = CGEvent(keyboardEventSource: source, virtualKey: 7, keyDown: false) else {
+                // A digit avoids starting a Pinyin composition on multilingual desktops.
+                guard let down = CGEvent(keyboardEventSource: source, virtualKey: 18, keyDown: true),
+                      let up = CGEvent(keyboardEventSource: source, virtualKey: 18, keyDown: false) else {
                     throw ProbeError("Cannot create a key event")
                 }
-                var character: UniChar = 120
+                var character: UniChar = 49
                 down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &character)
                 up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &character)
                 down.flags = []

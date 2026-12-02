@@ -119,6 +119,7 @@ func testWorkspace(client: WaveClient) async throws {
             restored.active?.focusedPane?.id == String(external.dropFirst(6)) && restored.active?.panes.count == 2
         }
         try await mutate { try await manager.perform("close-block", in: restored) }
+        try await testVDOMContexts(manager, window: restored)
         if let extra = manager.window(for: temporaryWorkspace) {
             try await mutate {
                 _ = try await client.service("window", "CloseWindow", [extra.id, true])

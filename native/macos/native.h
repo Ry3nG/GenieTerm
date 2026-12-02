@@ -4,6 +4,7 @@
 #define GENIETERM_NATIVE_H
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 void *gt_open(const char *helper, uint16_t cols, uint16_t rows,
@@ -30,5 +31,11 @@ void gt_free_string(char *string);
 
 char *gt_take_commands(void *terminal);
 char *gt_retained_commands(void *terminal);
+
+void *gt_csv(const char *text, size_t *columns, size_t *rows, bool *header);
+// Cell storage is borrowed until gt_csv_free.
+const char *gt_csv_field(const void *table, uint32_t row, size_t column);
+void gt_csv_order(const void *table, size_t column, bool reverse, uint32_t *rows, size_t count);
+void gt_csv_free(void *table);
 
 #endif

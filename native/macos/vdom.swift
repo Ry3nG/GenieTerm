@@ -112,10 +112,11 @@ final class NativeVDomView: NSView, NativeBlockLifecycle, WKNavigationDelegate {
         <div id="app"></div>
         """
     private let client: WaveClient
-    private let blockID: String
+    let blockID: String
     private let open: (ToolData) -> Void
-    private var route = ""
-    private var persist = false
+    private(set) var route = ""
+    var closeEmbedded: ((String) -> Void)?
+    private(set) var persist = false
     private var observer: UUID?
     private var reconnect: UUID?
     private var bridge: VDomBridge?
@@ -211,6 +212,7 @@ final class NativeVDomView: NSView, NativeBlockLifecycle, WKNavigationDelegate {
         web = page
         page.navigationDelegate = self
         addSubview(page)
+        if window?.firstResponder === self { focus() }
         show("")
         page.loadHTMLString(Self.page, baseURL: URL(string: "genie-app://assets/"))
     }
@@ -238,7 +240,8 @@ final class NativeVDomView: NSView, NativeBlockLifecycle, WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { show("App view stopped.") }
 
     func requestUpdate() { web?.evaluateJavaScript("GenieVDOM.requestUpdate()", in: nil, in: .defaultClient, completionHandler: nil) }
-    func focus() { if let web { window?.makeFirstResponder(web) } }
+    override var acceptsFirstResponder: Bool { true }
+    func focus() { window?.makeFirstResponder((web as NSView?) ?? self) }
 
     private func processEnded() {
         connecting?.cancel()
@@ -249,7 +252,8 @@ final class NativeVDomView: NSView, NativeBlockLifecycle, WKNavigationDelegate {
             let endedRoute = route
             Task {
                 guard endedRoute == route, !persist, !disposed else { return }
-                _ = try? await client.rpc("deleteblock", ["blockid": blockID])
+                if let closeEmbedded { closeEmbedded(endedRoute) }
+                else { _ = try? await client.rpc("deleteblock", ["blockid": blockID]) }
             }
         }
     }

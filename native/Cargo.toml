@@ -12,6 +12,7 @@ crate-type = ["staticlib", "rlib"]
 alacritty_terminal = { version = "0.26", default-features = false }
 anyhow = "1"
 base64 = "0.22"
+csv = "1"
 libc = "0.2"
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }

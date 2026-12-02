@@ -2,6 +2,7 @@
 
 mod backend;
 mod engine;
+mod table;
 
 use backend::{Backend, Event};
 use engine::Engine;

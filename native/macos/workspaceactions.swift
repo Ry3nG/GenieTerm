@@ -33,6 +33,10 @@ extension WorkspaceManager {
             try await moveTab(in: window, by: command == "tab-earlier" ? -1 : 1)
         case "close-tab": try await closeTab(in: window)
         case "close-block":
+            if let app = pane.inlineApp {
+                try await closeApp(.inline, id: app.id, in: pane)
+                return
+            }
             if tab.panes.count == 1 { try await closeTab(in: window); return }
             guard confirmClosing([pane], title: "Close this block?", key: "window:confirmclose"),
                   pane.lifecycle?.canClose() != false else { return }
@@ -335,24 +339,26 @@ extension WorkspaceManager {
             return try await web.selector(values)
         case "vdomcreatecontext", "vdomasyncinitiation":
             let id = String(route.dropFirst("feblock:".count))
-            guard route.hasPrefix("feblock:"), let source = values["_nativeSource"] as? String,
-                  source.hasPrefix("proc:"), UUID(uuidString: String(source.dropFirst(5))) != nil,
-                  let tab = tabs.values.first(where: { $0.panes[id] != nil }), let pane = tab.panes[id] else {
+            guard !stopping, route.hasPrefix("feblock:"), let source = values["_nativeSource"] as? String,
+                  source.hasPrefix("proc:"), UUID(uuidString: String(source.dropFirst(5))) != nil else {
                 throw Self.failure("Invalid VDOM route or block.")
             }
             if command == "vdomasyncinitiation" {
-                guard pane.meta["vdom:route"] as? String == source, let view = pane.body as? NativeVDomView else {
+                let pane = tabs.values.lazy.compactMap({ $0.panes[id] }).first
+                guard let view = (pane?.body as? NativeVDomView) ?? embedded(id)?.view, view.route == source else {
                     throw Self.failure("Mismatched VDOM source.")
                 }
                 view.requestUpdate()
                 return NSNull()
             }
-            guard pane.terminal != nil else { throw Self.failure("VDOM contexts require a terminal.") }
-            let target = values["target"] as? [String: Any] ?? [:]
-            let meta: [String: Any] = ["view": "vdom", "vdom:route": source, "vdom:persist": values["persist"] as? Bool ?? false]
-            let inline = target["newblock"] as? Bool != true && target["toolbar"] == nil
-            return try await client.rpc("createblock", ["tabid": tab.id, "blockdef": ["meta": meta], "focused": true,
-                "magnified": target["magnified"] as? Bool ?? inline])
+            let target = values["target"] as? ToolData ?? [:]
+            let meta: ToolData = ["view": "vdom", "vdom:route": source, "vdom:persist": values["persist"] as? Bool ?? false]
+            return try await withCheckedThrowingContinuation { reply in
+                enqueue {
+                    do { reply.resume(returning: try await self.createApp(id: id, target: target, meta: meta)) }
+                    catch { reply.resume(throwing: error) }
+                }
+            }
         case "termcommandblock", "termgetscrollbacklines":
             let id = String(route.dropFirst("feblock:".count))
             guard let pane = tabs.values.lazy.compactMap({ $0.panes[id] }).first, let term = pane.terminal else {

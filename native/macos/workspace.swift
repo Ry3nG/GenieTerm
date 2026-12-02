@@ -17,7 +17,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
     private var frameWrites: [String: Task<Void, Never>] = [:]
     private var tail: Task<Void, Never>?
     private var pendingRefresh = Set<String>()
-    private var stopping = false
+    private(set) var stopping = false
     var current: WorkspaceWindow? {
         NSApp.keyWindow as? WorkspaceWindow ?? NSApp.mainWindow as? WorkspaceWindow ?? windows.values.first
     }
@@ -213,7 +213,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         guard tabs.count > maximum else { return }
         let visible = Set(windows.values.compactMap { $0.active?.id })
         for id in recentTabs where !visible.contains(id) {
-            guard let tab = tabs[id], tab.panes.values.allSatisfy({ $0.terminal?.canSuspend == true }) else { continue }
+            guard let tab = tabs[id], tab.panes.values.allSatisfy({ $0.apps.isEmpty && $0.terminal?.canSuspend == true }) else { continue }
             discard(tab, keepName: true)
             if tabs.count <= maximum { break }
         }
@@ -318,6 +318,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
             self.enqueue { try await self.movePane(source, to: id, position: position, in: tab) }
         }
         tab.panes[id] = pane
+        if pane.terminal != nil, item["subblockids"] != nil { enqueue { await self.reconcileApps(pane) } }
     }
 
     func fontSize(_ meta: [String: Any]) -> Double {
@@ -328,9 +329,14 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         terminal.configure(settings: Self.settings.merging(meta) { _, value in value }, themes: Self.themes)
     }
 
-    private func update(_ pane: BlockPane, object: [String: Any]) {
+    func update(_ pane: BlockPane, object: [String: Any]) {
         guard (object["version"] as? Int ?? 0) >= (pane.object["version"] as? Int ?? 0) else { return }
+        let oldMode = pane.meta["term:mode"] as? String
         pane.object = object
+        if pane.terminal != nil, oldMode != pane.meta["term:mode"] as? String ||
+           AppSlot.allCases.contains(where: { pane.linkedApp($0) != pane.apps[$0]?.id }) {
+            enqueue { await self.reconcileApps(pane) }
+        }
         if let terminal = pane.terminal { configure(terminal, meta: pane.meta) }
         pane.lifecycle?.updateBlock(object)
     }
@@ -354,6 +360,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
 
     private func dispose(_ id: String, from tab: WorkspaceTab) {
         if let pane = tab.panes.removeValue(forKey: id) {
+            for slot in Array(pane.apps.keys) { removeApp(slot, from: pane) }
             pane.lifecycle?.dispose()
             pane.removeFromSuperview()
             client.unregisterRoute("feblock:" + id)
@@ -476,6 +483,10 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         let obj = change["obj"] as? [String: Any]
         switch change["otype"] as? String {
         case "block":
+            if let obj, (obj["parentoref"] as? String)?.hasPrefix("block:") == true {
+                embedded(id)?.view.updateBlock(obj)
+                return
+            }
             guard let tab = tabs.values.first(where: { $0.panes[id] != nil }), let pane = tab.panes[id], let obj else { return }
             let meta = obj["meta"] as? [String: Any] ?? [:]
             if meta["view"] as? String != pane.meta["view"] as? String {

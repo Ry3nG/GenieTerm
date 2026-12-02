@@ -92,6 +92,23 @@ func testFiles(client: WaveClient) async throws {
           let font = rendered.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, font.pointSize > 13 else {
         throw FileProblem("Markdown lost its structure.")
     }
+    let list = try source.child("table.csv")
+    try Data("名字,数量\r\n一,11\r\n二,2\r\n".utf8).write(to: list.url)
+    pane.navigate(list, edit: false)
+    await pane.reading?.value
+    guard let csv = pane.content.subviews.first as? NativeCSVView,
+          let csvTable = csv.documentView as? NSTableView,
+          csv.numberOfRows(in: csvTable) == 2, csvTable.tableColumns[1].title == "数量" else {
+        throw FileProblem("CSV preview lost a row or header.")
+    }
+    csvTable.sortDescriptors = [NSSortDescriptor(key: "1", ascending: true)]
+    for _ in 0..<100 {
+        if csv.tableView(csvTable, objectValueFor: csvTable.tableColumns[0], row: 0) as? String == "二" { break }
+        try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    guard csv.tableView(csvTable, objectValueFor: csvTable.tableColumns[0], row: 0) as? String == "二" else {
+        throw FileProblem("CSV preview did not sort numerically.")
+    }
     let large = try source.child("large.log")
     let first = String(repeating: "a", count: Int(NativeFileStore.pageSize) - 1) + "🐈"
     try (Data(first.utf8) + Data(repeating: 66, count: NativeFileStore.editLimit)).write(to: large.url)
@@ -103,6 +120,7 @@ func testFiles(client: WaveClient) async throws {
     guard pane.editor?.string == String(repeating: "B", count: Int(NativeFileStore.pageSize) - 3) else {
         throw FileProblem("Paging split a UTF-8 scalar.")
     }
+    try await testAdvancedEditor(pane, file: source.child("example.json"))
 
     let web = makeFileView(client: client, block: ["meta": ["view": "web", "url": ""]], open: { _ in }) as! NativeWebView
     defer { web.dispose() }
@@ -114,6 +132,41 @@ func testFiles(client: WaveClient) async throws {
         try await Task.sleep(nanoseconds: 25_000_000)
     }
     throw FileProblem("Web selector did not return the loaded page.")
+}
+
+@MainActor
+private func testAdvancedEditor(_ pane: NativeFilesView, file: FileLocation) async throws {
+    pane.navigate(file, edit: true)
+    await pane.reading?.value
+    guard let editor = pane.editor else { throw FileProblem("Basic editor missing.") }
+    editor.insertText("{\r\n\"🐈\": !\r\n}", replacementRange: NSRange(location: 0, length: 0))
+    guard await pane.switchEditor(advanced: true), let monaco = pane.advanced, pane.dirty,
+          try await monaco.evaluateJavaScript("editor.getModel().getLanguageId()") as? String == "json" else {
+        throw FileProblem("Cannot open Monaco. " + pane.status.stringValue)
+    }
+    // This error underline comes from the JSON language worker.
+    var checked = false
+    for _ in 0..<120 {
+        let query = "editor.getModel().getAllDecorations().some(d => d.options.className === 'squiggly-error')"
+        if try await monaco.evaluateJavaScript(query) as? Bool == true { checked = true; break }
+        try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    guard checked else { throw FileProblem("Monaco did not highlight invalid JSON.") }
+    _ = try await monaco.evaluateJavaScript("""
+        editor.executeEdits('input', [{range:{startLineNumber:2,startColumn:7,endLineNumber:2,endColumn:8},text:'12'}])
+        """)
+    await pane.save()
+    let expected = "{\r\n\"🐈\": 12\r\n}"
+    guard !pane.dirty, try Data(contentsOf: file.url) == Data(expected.utf8) else {
+        throw FileProblem("Monaco save lost an edit. " + pane.status.stringValue)
+    }
+    _ = try await monaco.evaluateJavaScript("""
+        editor.executeEdits('input', [{range:{startLineNumber:2,startColumn:7,endLineNumber:2,endColumn:9},text:'42'}])
+        """)
+    guard await pane.switchEditor(advanced: false), pane.dirty, pane.editor?.string == "{\r\n\"🐈\": 42\r\n}" else {
+        throw FileProblem("Switching editor lost unsaved changes.")
+    }
+    await pane.save()
 }
 
 @MainActor
