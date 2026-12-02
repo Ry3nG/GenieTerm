@@ -19,16 +19,21 @@ def write_all(fd, data):
         view = view[os.write(fd, view):]
 
 
-def cursor_reply(fd):
+def cursor_reply(fd, pending=None, stop=None):
     write_all(fd, b"\x1b[6n")
     reply = b""
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
-            break
+        remaining = max(0, deadline - time.monotonic())
+        if not select.select([fd], [], [], min(0.25, remaining) if stop else remaining)[0]:
+            if stop and stop.exists():
+                return None
+            continue
         reply += os.read(fd, 512)
         match = re.search(rb"\x1b\[\d+;\d+R", reply)
         if match:
+            if pending is not None:
+                pending.extend(reply[:match.start()] + reply[match.end():])
             return match.group().hex()
     raise TimeoutError("Terminal did not return a cursor position")
 
@@ -72,16 +77,21 @@ def pixels(fd, ready):
     green = False
     input_bytes = 0
     repaints = 0
+    confirmed = 0
+    pending = bytearray()
     try:
         grid = paint(fd, green)
-        cursor_reply(fd)
+        cursor_reply(fd, pending)
         publish(ready, {"initial": "red", **grid})
         stop = Path(str(ready) + ".stop")
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline and not stop.exists():
-            if not select.select([fd], [], [], 0.25)[0]:
-                continue
-            key = os.read(fd, 1)
+            if pending:
+                key = bytes([pending.pop(0)])
+            else:
+                if not select.select([fd], [], [], 0.25)[0]:
+                    continue
+                key = os.read(fd, 1)
             input_bytes += len(key)
             if key in (b"q", b"\x03", b""):
                 return
@@ -89,9 +99,12 @@ def pixels(fd, ready):
                 green = not green
                 paint(fd, green)
                 repaints += 1
+                if cursor_reply(fd, pending, stop) is None:
+                    break
+                confirmed += 1
     finally:
         write_all(fd, b"\x1b[0m\x1b[?25h\x1b[?1049l")
-        publish(Path(str(ready) + ".done"), {"inputBytes": input_bytes, "repaints": repaints})
+        publish(Path(str(ready) + ".done"), {"inputBytes": input_bytes, "repaints": repaints, "parserReplies": confirmed})
 
 
 if __name__ == "__main__":

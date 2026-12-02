@@ -94,8 +94,27 @@ private final class Frames: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     }
 }
 
+private struct ListedWindow {
+    let id: CGWindowID
+    let frame: CGRect
+}
+
+private func frontWindow(pid: pid_t) -> ListedWindow? {
+    let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    for row in rows {
+        guard row[kCGWindowOwnerPID as String] as? Int32 == pid,
+              row[kCGWindowLayer as String] as? Int == 0,
+              let id = row[kCGWindowNumber as String] as? UInt32,
+              let dictionary = row[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: dictionary),
+              frame.width > 100, frame.height > 100 else { continue }
+        return ListedWindow(id: id, frame: frame)
+    }
+    return nil
+}
+
 @MainActor
-private func place(pid: pid_t) throws -> [String: Any] {
+private func place(pid: pid_t, expectedID: CGWindowID?) throws -> [String: Any] {
     guard AXIsProcessTrusted() else { throw ProbeError("Target-window positioning requires existing Accessibility access") }
     let app = AXUIElementCreateApplication(pid)
     let main = CGMainDisplayID(), display = CGDisplayBounds(main)
@@ -110,27 +129,26 @@ private func place(pid: pid_t) throws -> [String: Any] {
     repeat {
         var value: CFTypeRef?
         if AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success, let value {
+            if let expectedID, let front = frontWindow(pid: pid), front.id != expectedID {
+                throw ProbeError("Focused benchmark window changed from \(expectedID) to \(front.id) at CG \(front.frame)")
+            }
             let window = value as! AXUIElement
             let move = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &position)!)
             let resize = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
             guard move == .success, resize == .success else {
                 throw ProbeError("Cannot position target PID \(pid), AX move \(move.rawValue) resize \(resize.rawValue)")
             }
-            let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-            for row in rows {
-                guard row[kCGWindowOwnerPID as String] as? Int32 == pid,
-                      row[kCGWindowLayer as String] as? Int == 0,
-                      let windowID = row[kCGWindowNumber as String] as? UInt32,
-                      let dictionary = row[kCGWindowBounds as String] as? NSDictionary,
-                      let bounds = CGRect(dictionaryRepresentation: dictionary) else { continue }
+            if let front = frontWindow(pid: pid) {
+                let bounds = front.frame
                 observed = bounds
-                guard display.contains(bounds), abs(bounds.minX - target.minX) <= 2,
-                      abs(bounds.minY - target.minY) <= 2, abs(bounds.width - width) <= 2,
-                      abs(bounds.height - height) <= 2 else { continue }
-                return ["windowID": windowID, "displayID": main, "x": bounds.minX, "y": bounds.minY,
-                        "width": bounds.width, "height": bounds.height, "displayWidth": display.width,
-                        "displayHeight": display.height, "displayScale": Double(mode.pixelWidth) / Double(mode.width),
-                        "refreshHz": mode.refreshRate]
+                if (expectedID == nil || front.id == expectedID) && display.contains(bounds)
+                    && abs(bounds.minX - target.minX) <= 2 && abs(bounds.minY - target.minY) <= 2
+                    && abs(bounds.width - width) <= 2 && abs(bounds.height - height) <= 2 {
+                    return ["windowID": front.id, "displayID": main, "x": bounds.minX, "y": bounds.minY,
+                            "width": bounds.width, "height": bounds.height, "displayWidth": display.width,
+                            "displayHeight": display.height, "displayScale": Double(mode.pixelWidth) / Double(mode.width),
+                            "refreshHz": mode.refreshRate]
+                }
             }
         }
         Thread.sleep(forTimeInterval: 0.05)
@@ -138,11 +156,59 @@ private func place(pid: pid_t) throws -> [String: Any] {
     throw ProbeError("Target window did not reach main display \(main) at \(target), observed \(String(describing: observed))")
 }
 
+private struct Bounds: Encodable {
+    let x, y, width, height: CGFloat
+
+    init(_ rect: CGRect) {
+        (x, y, width, height) = (rect.minX, rect.minY, rect.width, rect.height)
+    }
+}
+
+private func captureBounds(pid: pid_t, id: CGWindowID, scFrame: CGRect, main: CGDirectDisplayID?) throws -> Bounds {
+    let observed = frontWindow(pid: pid)
+    guard let window = observed, window.id == id,
+          main.map({ $0 == CGMainDisplayID() && CGDisplayBounds($0).contains(window.frame) }) ?? true else {
+        throw ProbeError("Target window \(id) moved or changed; main display \(CGMainDisplayID()) \(CGDisplayBounds(CGMainDisplayID())), CG \(String(describing: observed)), SC \(scFrame)")
+    }
+    return Bounds(window.frame)
+}
+
 private struct Report: Encodable {
     let windowID: CGWindowID
+    let displayID: CGDirectDisplayID
+    let cgStart, cgEnd, scStart: Bounds
     let samplesMs: [Double]
     let p50Ms: Double
     let p95Ms: Double
+}
+
+@available(macOS 14.0, *)
+private func independentCenterRGB(pid: pid_t, windowID: CGWindowID) async -> String {
+    do {
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        guard let window = content.windows.first(where: { $0.windowID == windowID && $0.owningApplication?.processID == pid }) else {
+            return "owned window is no longer visible"
+        }
+        let config = SCStreamConfiguration()
+        config.width = 320
+        config.height = max(1, Int(320 * window.frame.height / max(1, window.frame.width)))
+        config.ignoreShadowsSingleWindow = true
+        config.showsCursor = false
+        config.colorSpaceName = CGColorSpace.sRGB
+        let shot = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: config)
+        let center = CGRect(x: shot.width / 2, y: shot.height / 2, width: 1, height: 1)
+        guard let pixel = shot.cropping(to: center), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return "unavailable" }
+        var rgba = [UInt8](repeating: 0, count: 4)
+        let read = rgba.withUnsafeMutableBytes { storage in
+            guard let context = CGContext(data: storage.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        return read ? "\(Array(rgba.prefix(3))) at SC \(window.frame)" : "pixel conversion failed"
+    } catch {
+        return String(describing: error)
+    }
 }
 
 @available(macOS 14.0, *)
@@ -151,26 +217,28 @@ private func measure(_ pid: pid_t, windowID expectedID: CGWindowID?) async throw
         throw ProbeError("This harness needs existing screen-capture and event-posting access")
     }
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-    let candidates = content.windows.filter {
-        $0.owningApplication?.processID == pid && $0.windowLayer == 0 && (expectedID == nil || $0.windowID == expectedID)
-    }
+    let owned = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 }
+    let candidates = owned.filter { expectedID == nil || $0.windowID == expectedID }
     guard let window = candidates.max(by: {
         $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height
-    }) else { throw ProbeError("Target PID has no visible application window") }
-    if expectedID != nil && !CGDisplayBounds(CGMainDisplayID()).contains(window.frame) {
-        throw ProbeError("Benchmark window left the main display before capture")
+    }) else {
+        let enumerated = owned.map { "\($0.windowID) \($0.frame)" }
+        throw ProbeError("Target window \(String(describing: expectedID)) not found for PID \(pid), CG \(String(describing: frontWindow(pid: pid))), SC \(enumerated)")
     }
+    let mainDisplay = CGMainDisplayID(), scFrame = window.frame, windowID = window.windowID
+    // SCWindow is an enumerated snapshot. WindowServer's current CG bounds also identify
+    // which physical display contains the target at both ends of the measurement.
+    let cgStart = try captureBounds(pid: pid, id: windowID, scFrame: scFrame, main: expectedID == nil ? nil : mainDisplay)
     let configuration = SCStreamConfiguration()
     configuration.colorSpaceName = CGColorSpace.sRGB
     configuration.width = 320
-    configuration.height = max(1, Int(320 * window.frame.height / max(1, window.frame.width)))
+    configuration.height = max(1, Int(320 * cgStart.height / max(1, cgStart.width)))
     configuration.pixelFormat = kCVPixelFormatType_32BGRA
     configuration.showsCursor = false
     configuration.ignoreShadowsSingleWindow = true
     configuration.scalesToFit = true
     configuration.minimumFrameInterval = CMTime(value: 1, timescale: 120)
     configuration.queueDepth = 3
-    let windowID = window.windowID
     let frames = Frames()
     let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: window),
                           configuration: configuration, delegate: frames)
@@ -205,12 +273,15 @@ private func measure(_ pid: pid_t, windowID expectedID: CGWindowID?) async throw
                 samples.append(Double(frame.displayTime - start) * Double(info.numer) / Double(info.denom) / 1e6)
             }
             let sorted = samples.sorted()
-            return Report(windowID: windowID, samplesMs: samples,
+            let cgEnd = try captureBounds(pid: pid, id: windowID, scFrame: scFrame, main: expectedID == nil ? nil : mainDisplay)
+            return Report(windowID: windowID, displayID: mainDisplay, cgStart: cgStart, cgEnd: cgEnd,
+                          scStart: Bounds(scFrame), samplesMs: samples,
                           p50Ms: sorted[12], p95Ms: sorted[23])
         }.value
     } catch {
         try? await stream.stopCapture()
-        throw error
+        let screenshot = await independentCenterRGB(pid: pid, windowID: windowID)
+        throw ProbeError("\(error); independent screenshot center RGB \(screenshot); window \(windowID), CG now \(String(describing: frontWindow(pid: pid))), SC at enumeration \(scFrame)")
     }
     try await stream.stopCapture()
     return report
@@ -229,8 +300,10 @@ private enum PixelProbe {
             NSApplication.shared.setActivationPolicy(.prohibited)
             _ = NSScreen.screens
             let output: Data
-            if args.count == 2 && args[1] == "--position" {
-                output = try JSONSerialization.data(withJSONObject: place(pid: pid))
+            if args.count >= 2 && args[1] == "--position" {
+                let id = args.count == 3 ? UInt32(args[2]) : nil
+                guard args.count == 2 || (args.count == 3 && id != nil) else { throw ProbeError("Invalid target window ID") }
+                output = try JSONSerialization.data(withJSONObject: place(pid: pid, expectedID: id))
             } else {
                 guard #available(macOS 14.0, *), args.count <= 2 else {
                     throw ProbeError("Window frame capture requires macOS 14 or later")

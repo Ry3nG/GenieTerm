@@ -18,6 +18,7 @@ The first command builds and opens `native/target/GenieTerm Native.app`. The bui
 | Action | Control |
 | --- | --- |
 | Open or close a shell tab | ⌘T or ⌘W |
+| Switch tabs | Click the tab selector, or use ⌘⇧[ and ⌘⇧] |
 | Read earlier output | Scroll with a trackpad or mouse wheel |
 | Jump to a command | ⌘↑ or ⌘↓ |
 | Copy a range | Drag to select, then ⌘C |
@@ -27,7 +28,7 @@ The window supports Unicode text composition through AppKit, wide characters, AN
 
 ## Data path and feature coverage
 
-Each tab opens an authenticated Unix socket to its own packaged Go helper. Rust acknowledges contiguous PTY bytes after applying them to the grid. On input it sequences writes and retries explicit queue-full responses. AppKit requests a snapshot of visible rows when the selected tab changes, coalesces redraws and defers hidden-tab paints. A tab retains up to 2,000 grid rows of scrollback and 500 tracked commands. A command can be revisited while its prompt is still in the grid.
+Each tab opens an authenticated Unix socket to its own packaged Go helper. Rust acknowledges contiguous PTY bytes after applying them to the grid. On input it sequences writes and retries explicit queue-full responses. All tabs share one AppKit window. The selected terminal view is attached to the window and draws a snapshot of the visible grid, while background shells continue to update their Rust grids. A tab retains up to 2,000 grid rows of scrollback and 500 tracked commands. A command can be revisited while its prompt is still in the grid.
 
 The prototype covers interactive local shells. The shipping app also provides durable SSH, persistent output replay, workspaces and tiling, Files, editor and browser blocks, completion and Command AI. Those features still use the shipping application. Mouse-driven terminal applications need terminal mouse reporting, which is also outside the current native implementation.
 

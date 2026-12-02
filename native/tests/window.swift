@@ -18,6 +18,7 @@ struct WindowSmoke {
         let profile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: profile) }
+        setenv("HOME", profile.path, 1)
         setenv("ZDOTDIR", profile.path, 1)
         setenv("SHELL", "/bin/zsh", 1)
         try "PROMPT='%# '; RPROMPT=; HISTFILE=/dev/null\n".write(to: profile.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
@@ -29,13 +30,12 @@ struct WindowSmoke {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 480),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let view = TerminalView(frame: window.contentView!.bounds, clipboard: clipboard)
-        view.autoresizingMask = [.width, .height]
-        window.contentView = view
+        let helper = CommandLine.arguments[1]
+        let tabs = TerminalTabs(frame: window.contentView!.bounds)
+        window.contentView = tabs
         window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(view)
-        try view.open(helper: CommandLine.arguments[1])
-        defer { view.close(); window.close() }
+        let view = try tabs.open(helper: helper, clipboard: clipboard)
+        defer { tabs.closeAll(); window.close() }
 
         func row(_ text: String) -> Int? {
             view.screen?.lines.firstIndex { $0.map(\.text).joined().trimmingCharacters(in: .whitespaces) == text }
@@ -108,9 +108,48 @@ struct WindowSmoke {
         try wait((view.screen?.offset ?? 0) > 0, "Previous command navigation")
         view.nextCommand(nil)
         try wait(view.screen?.offset == 0, "Next command navigation")
+        view.send("/usr/bin/vim -Nu NONE -i NONE -n \"$HOME/terminal-test.txt\"\r")
+        try wait(view.screen?.altscreen == true, "Vim alternate screen")
+        view.send("i原生终端")
+        press(53, "\u{1b}")
+        view.send(":wq\r")
+        try wait(view.screen?.altscreen == false && view.screen?.latest?.exitcode == 0, "Vim exit and main grid")
+        let saved = try String(contentsOf: profile.appendingPathComponent("terminal-test.txt"), encoding: .utf8)
+        guard saved == "原生终端\n" else { throw fail("Vim did not save the entered Unicode text.") }
+        view.send("while [[ ! -f \"$HOME/tab-go\" ]]; do sleep 0.05; done; printf '%s%s\\n' hidden- output; touch \"$HOME/tab-finished\"\r")
+        let second = try tabs.open(helper: helper, clipboard: clipboard)
+        try wait(second.screen?.bracketedpaste == true, "Second tab shell")
+        guard view.window == nil, second.window === window, window.firstResponder === second else {
+            throw fail("Expected one attached terminal after opening a tab.")
+        }
+        try Data().write(to: profile.appendingPathComponent("tab-go"))
+        try wait(FileManager.default.fileExists(atPath: profile.appendingPathComponent("tab-finished").path), "Background shell output")
+        guard row("hidden-output") == nil else { throw fail("Background terminal took a snapshot while detached.") }
+        second.send("echo $$ > \"$HOME/second-pid\"; printf '%s%s\\n' second- tab\r")
+        func secondOutput() -> Bool {
+            second.screen?.lines.contains { $0.map(\.text).joined().trimmingCharacters(in: .whitespaces) == "second-tab" } == true
+        }
+        try wait(secondOutput() && second.screen?.latest?.exitcode == 0, "Independent second terminal")
+        let secondTitle = window.title
+        tabs.cycle(by: -1)
+        try wait(row("hidden-output") != nil && view.screen?.latest?.exitcode == 0, "Restoring background output")
+        guard window.firstResponder === view, second.window == nil, window.title != secondTitle else {
+            throw fail("Tab switch lost responder or command title.")
+        }
+        tabs.cycle(by: 1)
+        guard secondOutput(), window.title == secondTitle else { throw fail("Second tab lost its state or title.") }
+        let pidPath = profile.appendingPathComponent("second-pid")
+        guard let secondPID = Int32(try String(contentsOf: pidPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw fail("Missing second shell PID.")
+        }
+        tabs.closeActive()
+        try wait(kill(secondPID, 0) == -1 && errno == ESRCH, "Closed tab shell termination")
+        guard tabs.count == 1, tabs.active === view, window.firstResponder === view, view.frame == tabs.bounds else {
+            throw fail("Closing a tab did not restore the single-terminal layout.")
+        }
         view.send("exit\r")
         try wait(view.screen?.exit != nil, "Shell exit")
-        print("Native window passed IME client, CJK copy, paste, cursor editing, resize, command marks, scrollback and exit checks.")
+        print("Native window passed IME, CJK copy, paste, cursor editing, resize, command marks, scrollback, Vim, independent tabs, hidden output, tab disposal and exit checks.")
     }
 
     private static func fail(_ description: String) -> NSError {

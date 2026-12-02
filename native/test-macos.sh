@@ -10,7 +10,7 @@ cargo=${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}
 "$cargo" test --locked --manifest-path native/Cargo.toml -- --include-ignored
 xcrun swiftc -O -target "$(uname -m)-apple-macosx12.0" \
     -import-objc-header native/macos/native.h native/macos/terminalkeys.swift \
-    native/macos/terminalview.swift native/tests/window.swift \
+    native/macos/terminalview.swift native/macos/terminaltabs.swift native/tests/window.swift \
     "$target/release/libgenieterm_native.a" -framework AppKit -framework CoreText \
     -framework Security -o "$target/window-test"
 "$target/window-test" "$GENIETERM_TEST_HELPER"

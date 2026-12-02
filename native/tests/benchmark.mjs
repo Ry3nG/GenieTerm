@@ -156,17 +156,19 @@ async function measure(kind, tabs, run) {
     await snapshot(s);
     if (!s.known[s.app.pid]) throw Error("App exited during startup");
     if (kind === "electron") await electronTabs(s, tabs);
-    const ids = await poll(tabs + " interactive shell(s)", () => {
-      const pids = readyShells(home); return pids.length === tabs && pids;
-    });
+    await poll(tabs + " interactive shell(s)", () => readyShells(home).length >= tabs);
     report.launchToShellsMs = performance.now() - start;
     const placement = await exec(windowProbe, [String(s.app.pid), "--position"], { timeout: 10000 });
     const display = JSON.parse(placement.stdout);
     // The shipping app releases hidden WebGL contexts ten seconds after a tab becomes inactive.
     await sleep(15000);
-    const idle = await snapshot(s);
-    const shells = idle.filter((p) => ids.includes(p.pid)).sort((a, b) => Number(BigInt(b.birth) - BigInt(a.birth)));
-    if (shells.length !== tabs) throw Error("Interactive shell(s) missing from the app process tree");
+    const { idle, shells } = await poll(tabs + " live shells in the app process tree", async () => {
+      const idle = await snapshot(s);
+      const ready = new Set(readyShells(home));
+      const shells = idle.filter((p) => p.name === "zsh" && ready.has(p.pid))
+        .sort((a, b) => Number(BigInt(b.birth) - BigInt(a.birth)));
+      return shells.length === tabs && { idle, shells };
+    }, 5000);
     const activePid = shells[0].pid;
     report.idleProcesses = idle;
     report.idleFootprintBytes = totalFootprint(idle);
@@ -184,6 +186,11 @@ async function measure(kind, tabs, run) {
     if (args.pixels) {
       const pixelReady = join(home, "pixels.json");
       try {
+        const placement = await exec(windowProbe, [String(s.app.pid), "--position", String(display.windowID)], { timeout: 10000 });
+        report.geometry.beforePixelPaint = JSON.parse(placement.stdout);
+        if (report.geometry.beforePixelPaint.windowID !== display.windowID || report.geometry.beforePixelPaint.displayID !== display.displayID) {
+          throw Error("Pixel workload no longer targets the original window and display");
+        }
         runInShell("pixels", pixelReady);
         report.geometry.pixelGrid = await poll("pixel workload", () => jsonFile(pixelReady));
         const { stdout } = await exec(windowProbe, [String(s.app.pid), String(display.windowID)], { timeout: 90000 });
@@ -193,8 +200,9 @@ async function measure(kind, tabs, run) {
         writeFileSync(pixelReady + ".stop", "");
         if (existsSync(pixelReady)) {
           report.pixelWorkload = await poll("pixel workload exit", () => jsonFile(pixelReady + ".done"), 3000);
-          if (!report.pixels.error && report.pixelWorkload.repaints !== report.pixels.samplesMs.length) {
-            report.pixels.error = "Captured frame count differs from terminal workload repaints";
+          if (!report.pixels.error && (report.pixelWorkload.repaints !== report.pixels.samplesMs.length ||
+            report.pixelWorkload.parserReplies !== report.pixelWorkload.repaints)) {
+            report.pixels.error = "Captured frame, terminal repaint and parser acknowledgement counts differ";
           }
         }
       }

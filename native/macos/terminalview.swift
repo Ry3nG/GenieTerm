@@ -56,6 +56,9 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     private var core: UnsafeMutableRawPointer?
     private var wake: ScreenWake?
     private(set) var screen: Screen?
+    private var windowTitle = "GenieTerm Native"
+    private(set) var tabTitle = "Terminal"
+    var titleChanged: (() -> Void)?
     private let decoder = JSONDecoder()
     private let clipboard: NSPasteboard
     private let font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
@@ -87,6 +90,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     }
 
     func resumeDisplay() {
+        window?.title = windowTitle
         if deferredRead { scheduleRead() }
     }
 
@@ -147,7 +151,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     private func readScreen() {
         guard let core else { return }
-        if let window, window.isMiniaturized || (window.tabGroup?.selectedWindow.map { $0 !== window } ?? false) {
+        guard let window, !window.isMiniaturized else {
             deferredRead = true
             return
         }
@@ -156,7 +160,8 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         defer { gt_free_string(json) }
         lastRead = ProcessInfo.processInfo.systemUptime
         guard let next = try? decoder.decode(Screen.self, from: Data(bytes: json, count: strlen(json))) else {
-            window?.title = "GenieTerm Native — Invalid terminal snapshot"
+            windowTitle = "GenieTerm Native — Invalid terminal snapshot"
+            window.title = windowTitle
             return
         }
         let old = screen
@@ -164,14 +169,19 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         if old?.latest?.text != next.latest?.text || old?.latest?.running != next.latest?.running ||
             old?.latest?.exitcode != next.latest?.exitcode || old?.exit != next.exit || old == nil {
             if let reason = next.exit {
-                window?.title = "GenieTerm Native — " + (reason.isEmpty ? "Session ended" : reason)
+                tabTitle = reason.isEmpty ? "Session ended" : reason
+                windowTitle = "GenieTerm Native — " + tabTitle
             } else if let command = next.latest, !command.text.isEmpty {
                 let text = command.text.components(separatedBy: .controlCharacters).joined(separator: " ")
                 let status = command.running ? "running" : command.exitcode.map { "exit " + String($0) }
-                window?.title = "GenieTerm Native — " + String(text.prefix(100)) + (status.map { "  ·  " + $0 } ?? "")
+                tabTitle = String(text.prefix(48))
+                windowTitle = "GenieTerm Native — " + String(text.prefix(100)) + (status.map { "  ·  " + $0 } ?? "")
             } else {
-                window?.title = "GenieTerm Native"
+                tabTitle = "Terminal"
+                windowTitle = "GenieTerm Native"
             }
+            window.title = windowTitle
+            titleChanged?()
         }
         guard let old, old.rows == next.rows, old.cols == next.cols, old.background == next.background,
               old.altscreen == next.altscreen else {

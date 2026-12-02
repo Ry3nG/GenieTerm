@@ -3,13 +3,9 @@
 import AppKit
 import Darwin
 
-private final class TerminalWindow: NSWindow {
-    var createTab: (() -> Void)?
-    override func newWindowForTab(_ sender: Any?) { createTab?() }
-}
-
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private var windows = [ObjectIdentifier: (NSWindow, TerminalView)]()
+    private var window: NSWindow?
+    private var tabs: TerminalTabs?
     private var helper = ""
     private var terminationSignal: DispatchSourceSignal?
 
@@ -30,12 +26,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let count = Int(try argument("--tabs", in: arguments) ?? "1"), (1...16).contains(count) else {
                 throw failure("--tabs must be an integer between 1 and 16.")
             }
-            var selected: NSWindow?
-            for _ in 0..<count { selected = try openTab(after: selected) }
+            let window = makeWindow()
+            let tabs = TerminalTabs(frame: window.contentView!.bounds)
+            window.contentView = tabs
+            self.window = window
+            self.tabs = tabs
+            for _ in 0..<count { try tabs.open(helper: helper) }
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(tabs.active)
             NSApplication.shared.activate(ignoringOtherApps: true)
         } catch {
             show(error)
-            if windows.isEmpty { NSApplication.shared.terminate(nil) }
+            if let tabs, tabs.count > 0 {
+                window?.makeKeyAndOrderFront(nil)
+                window?.makeFirstResponder(tabs.active)
+            } else {
+                NSApplication.shared.terminate(nil)
+            }
         }
     }
 
@@ -55,51 +62,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func newTab(_ sender: Any?) {
-        do { _ = try openTab(after: NSApplication.shared.keyWindow) } catch { show(error) }
+        do { try tabs?.open(helper: helper) } catch { show(error) }
     }
 
-    @discardableResult
-    private func openTab(after parent: NSWindow?) throws -> NSWindow {
+    @objc private func closeTab(_ sender: Any?) {
+        guard let tabs else { return }
+        if tabs.count > 1 { tabs.closeActive() } else { window?.performClose(sender) }
+    }
+
+    @objc private func previousTab(_ sender: Any?) { tabs?.cycle(by: -1) }
+    @objc private func nextTab(_ sender: Any?) { tabs?.cycle(by: 1) }
+
+    private func makeWindow() -> NSWindow {
         let frame = NSRect(x: 0, y: 0, width: 1050, height: 680)
-        let window = TerminalWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                                    backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
         window.title = "GenieTerm Native"
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 260, height: 180)
-        window.tabbingMode = .preferred
-        window.tabbingIdentifier = "terminal"
-        window.createTab = { [weak self] in self?.newTab(nil) }
+        window.tabbingMode = .disallowed
         window.delegate = self
         window.appearance = NSAppearance(named: .darkAqua)
-        if parent == nil {
-            if !window.setFrameUsingName("GenieTermNativeWindow") { window.center() }
-            window.setFrameAutosaveName("GenieTermNativeWindow")
-        }
-        let terminal = TerminalView(frame: window.contentView?.bounds ?? frame)
-        terminal.autoresizingMask = [.width, .height]
-        window.contentView = terminal
-        try terminal.open(helper: helper)
-        windows[ObjectIdentifier(window)] = (window, terminal)
-        if let parent { parent.addTabbedWindow(window, ordered: .above) }
-        window.makeKeyAndOrderFront(nil)
-        window.makeFirstResponder(terminal)
+        if !window.setFrameUsingName("GenieTermNativeWindow") { window.center() }
+        window.setFrameAutosaveName("GenieTermNativeWindow")
         return window
     }
 
-    func windowDidBecomeKey(_ notification: Notification) {
-        if let window = notification.object as? NSWindow { windows[ObjectIdentifier(window)]?.1.resumeDisplay() }
-    }
-
-    func windowDidDeminiaturize(_ notification: Notification) { windowDidBecomeKey(notification) }
-
-    func windowWillClose(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow else { return }
-        windows.removeValue(forKey: ObjectIdentifier(window))?.1.close()
-    }
-
-    func applicationWillTerminate(_ notification: Notification) {
-        for (_, terminal) in windows.values { terminal.close() }
-    }
+    func windowDidBecomeKey(_ notification: Notification) { tabs?.active?.resumeDisplay() }
+    func windowDidDeminiaturize(_ notification: Notification) { tabs?.active?.resumeDisplay() }
+    func windowWillClose(_ notification: Notification) { tabs?.closeAll() }
+    func applicationWillTerminate(_ notification: Notification) { tabs?.closeAll() }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
@@ -130,7 +122,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let window = submenu("Window")
         window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(withTitle: "Close Tab", action: #selector(closeTab(_:)), keyEquivalent: "w").target = self
+        // AppKit derives Shift from the braces when matching these menu equivalents.
+        for (name, selector, key) in [("Previous Tab", #selector(previousTab(_:)), "{"),
+                                      ("Next Tab", #selector(nextTab(_:)), "}")] {
+            window.addItem(withTitle: name, action: selector, keyEquivalent: key).target = self
+        }
         NSApplication.shared.windowsMenu = window
         return bar
     }
