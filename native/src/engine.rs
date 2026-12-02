@@ -23,7 +23,11 @@ impl EventListener for Replies {
     fn send_event(&self, event: Event) {
         if matches!(
             event,
-            Event::PtyWrite(_) | Event::ColorRequest(..) | Event::TextAreaSizeRequest(_)
+            Event::PtyWrite(_)
+                | Event::ColorRequest(..)
+                | Event::TextAreaSizeRequest(_)
+                | Event::Bell
+                | Event::ClipboardStore(..)
         ) {
             self.0.lock().unwrap().push(event);
         }
@@ -57,6 +61,10 @@ impl Dimensions for Size {
 }
 
 pub struct Engine {
+    theme: [u32; 18],
+    history: usize,
+    pub bell: bool,
+    pub clipboard: Option<String>,
     term: Term<Replies>,
     parser: ansi::Processor,
     observer_parser: Parser,
@@ -73,6 +81,10 @@ impl Engine {
         };
         Self {
             term: Term::new(config, &Size::new(cols, rows), replies.clone()),
+            history: 2000,
+            theme: [u32::MAX; 18],
+            bell: false,
+            clipboard: None,
             parser: ansi::Processor::new(),
             observer_parser: Parser::new(),
             commands: CommandTracker::default(),
@@ -80,8 +92,30 @@ impl Engine {
         }
     }
 
+    pub fn configure(&mut self, history: usize, theme: [u32; 18]) {
+        self.theme = theme;
+        if self.history != history {
+            self.history = history;
+            self.term.set_options(Config {
+                scrolling_history: history,
+                ..Config::default()
+            });
+        }
+    }
+
+    pub fn reset(&mut self, cols: u16, rows: u16) {
+        let (history, theme) = (self.history, self.theme);
+        *self = Self::new(cols, rows);
+        self.configure(history, theme);
+    }
+
     pub fn sync_deadline(&self) -> Option<Instant> {
         self.parser.sync_timeout().sync_timeout()
+    }
+
+    pub fn set_position(&mut self, epoch: u64, offset: u64) {
+        self.commands.epoch = epoch;
+        self.commands.offset = offset;
     }
 
     pub fn feed(&mut self, mut bytes: &[u8]) -> Vec<u8> {
@@ -100,6 +134,7 @@ impl Engine {
                 .observer_parser
                 .advance_until_terminated(&mut observer, slice);
             self.parser.advance(&mut self.term, &slice[..count]);
+            self.commands.offset += count as u64;
             if let Some(event) = observer.event {
                 self.commands.apply(event, &mut self.term);
             }
@@ -109,8 +144,16 @@ impl Engine {
         for event in self.replies.0.lock().unwrap().drain(..) {
             let text = match event {
                 Event::PtyWrite(text) => text,
+                Event::Bell => {
+                    self.bell = true;
+                    continue;
+                }
+                Event::ClipboardStore(_, text) => {
+                    self.clipboard = Some(text);
+                    continue;
+                }
                 Event::ColorRequest(index, format) => {
-                    format(render::rgb(render::palette(&self.term, index)))
+                    format(render::rgb(render::palette(&self.term, &self.theme, index)))
                 }
                 Event::TextAreaSizeRequest(format) => format(WindowSize {
                     num_cols: self.term.columns() as u16,
@@ -139,6 +182,17 @@ impl Engine {
         self.commands.jump(&mut self.term, direction);
     }
 
+    pub fn hyperlink(&self, row: i32, col: u16) -> Option<String> {
+        if row < self.term.topmost_line().0
+            || row >= self.term.screen_lines() as i32
+            || col as usize >= self.term.columns()
+        {
+            return None;
+        }
+        let cell = &self.term.grid()[Point::new(Line(row), Column(col as usize))];
+        cell.hyperlink().map(|link| link.uri().to_owned())
+    }
+
     pub fn text_range(&self, start_row: i32, start_col: i32, end_row: i32, end_col: i32) -> String {
         let offset = self.term.grid().display_offset() as i64;
         let cols = self.term.columns() as i64;
@@ -162,7 +216,46 @@ impl Engine {
             .bounds_to_string(point(a.min(b)), point(a.max(b) - 1))
     }
 
+    // Search logical lines (including soft wraps) without exporting the full grid.
+    pub fn search(&self, query: &str, start: i32, end: i32) -> Vec<[i32; 2]> {
+        let mut matches = Vec::new();
+        if query.is_empty() {
+            return matches;
+        }
+        let needle = query.to_lowercase();
+        let end = end.min(self.term.screen_lines() as i32);
+        let mut row = start.max(self.term.topmost_line().0);
+        let last = self.term.last_column();
+        while row < end {
+            let first = row;
+            while row + 1 < end
+                && self.term.grid()[Line(row)][last]
+                    .flags
+                    .contains(alacritty_terminal::term::cell::Flags::WRAPLINE)
+            {
+                row += 1;
+            }
+            let text = self.term.bounds_to_string(
+                Point::new(Line(first), Column(0)),
+                Point::new(Line(row), last),
+            );
+            if text.to_lowercase().contains(&needle) {
+                matches.push([first, row]);
+            }
+            row += 1;
+        }
+        matches
+    }
+
     pub fn snapshot(&self) -> Snapshot {
-        render::snapshot(&self.term, &self.commands)
+        render::snapshot(&self.term, &self.theme, &self.commands)
+    }
+
+    pub fn take_commands(&mut self) -> Vec<commands::Command> {
+        std::mem::take(&mut self.commands.finished)
+    }
+
+    pub fn retained_commands(&self) -> Vec<commands::Command> {
+        self.commands.retained(&self.term)
     }
 }

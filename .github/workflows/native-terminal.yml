@@ -4,6 +4,8 @@ on:
     pull_request:
         paths:
             - "native/**"
+            - "frontend/app/view/term/**"
+            - "frontend/app/view/vdom/**"
             - "pkg/jobmanager/**"
             - "pkg/util/shellutil/shellintegration/**"
             - "Taskfile.yml"
@@ -19,6 +21,7 @@ jobs:
         timeout-minutes: 25
         env:
             RUSTUP_TOOLCHAIN: stable
+            GENIETERM_TEST_LOCAL_ONLY: "1"
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
             - uses: ./.github/actions/setup-go
@@ -29,6 +32,8 @@ jobs:
                   version: 3.x
                   repo-token: ${{ secrets.GITHUB_TOKEN }}
             - run: rustup toolchain install stable --profile minimal
+            - name: Install shared command helpers
+              run: npm ci --ignore-scripts --no-audit --no-fund
             - name: Build and test the native window with the repository helper
               run: task native:test
             - name: Check benchmark driver and build window capture probe

@@ -3,97 +3,106 @@
 import AppKit
 import Darwin
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private var window: NSWindow?
-    private var tabs: TerminalTabs?
-    private var helper = ""
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var manager: WorkspaceManager?
+    private var launch: Task<Void, Never>?
+    private var scratch: URL?
+    private var signalQuit = false
+    private var quitting = false
     private var terminationSignal: DispatchSourceSignal?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // A caught disposition resets to the default when a child execs; SIG_IGN would leak into every new shell.
         Darwin.signal(SIGTERM) { _ in }
         let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        source.setEventHandler { NSApplication.shared.terminate(nil) }
+        source.setEventHandler {
+            self.signalQuit = true
+            self.requestQuit()
+        }
         terminationSignal = source
         source.activate()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApplication.shared.mainMenu = makeMenu()
-        let arguments = Array(CommandLine.arguments.dropFirst())
-        do {
-            helper = try argument("--helper", in: arguments) ?? Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/genie").path
-            guard let count = Int(try argument("--tabs", in: arguments) ?? "1"), (1...16).contains(count) else {
-                throw failure("--tabs must be an integer between 1 and 16.")
-            }
-            let window = makeWindow()
-            let tabs = TerminalTabs(frame: window.contentView!.bounds)
-            window.contentView = tabs
-            self.window = window
-            self.tabs = tabs
-            for _ in 0..<count { try tabs.open(helper: helper) }
-            window.makeKeyAndOrderFront(nil)
-            window.makeFirstResponder(tabs.active)
-            NSApplication.shared.activate(ignoringOtherApps: true)
-        } catch {
-            show(error)
-            if let tabs, tabs.count > 0 {
-                window?.makeKeyAndOrderFront(nil)
-                window?.makeFirstResponder(tabs.active)
-            } else {
-                NSApplication.shared.terminate(nil)
+        NSApp.mainMenu = makeMenu()
+        launch = Task {
+            do {
+                let count = try launchTabCount()
+                let client = WaveClient()
+                try await WaveImport.offer(to: client)
+                let workspace = WorkspaceManager(client: client)
+                manager = workspace
+                CommandNotifications.shared.manager = workspace
+                installTools(client: client)
+                try await client.start()
+                try await workspace.start(tabCount: count)
+                NSApp.activate(ignoringOtherApps: true)
+            } catch is CancellationError {
+                requestQuit()
+            } catch {
+                guard !quitting else { return }
+                fputs("GenieTerm Native: " + error.localizedDescription + "\n", stderr)
+                NSAlert(error: error).runModal()
+                requestQuit()
             }
         }
     }
 
-    private func argument(_ option: String, in arguments: [String]) throws -> String? {
-        guard let index = arguments.firstIndex(of: option) else { return nil }
-        guard index + 1 < arguments.count else { throw failure(option + " requires a value.") }
-        return arguments[index + 1]
+    private func launchTabCount() throws -> Int {
+        let arguments = CommandLine.arguments
+        guard let index = arguments.firstIndex(of: "--tabs") else { return 1 }
+        guard arguments.indices.contains(index + 1), let count = Int(arguments[index + 1]), (1...16).contains(count) else {
+            throw WorkspaceManager.failure("--tabs requires a number from 1 to 16.")
+        }
+        if ProcessInfo.processInfo.environment["GENIETERM_NATIVE_HOME"] == nil {
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent("genieterm-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            setenv("GENIETERM_NATIVE_HOME", temp.path, 1)
+            scratch = temp
+        }
+        return count
     }
 
-    private func failure(_ text: String) -> NSError {
-        NSError(domain: "GenieTerm", code: 2, userInfo: [NSLocalizedDescriptionKey: text])
+    // AppKit spins a modal loop for terminateLater. Enter it outside the main
+    // dispatch queue so the async workspace flush can still run on that queue.
+    private func requestQuit() {
+        NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
     }
 
-    private func show(_ error: Error) {
-        fputs("GenieTerm Native: " + error.localizedDescription + "\n", stderr)
-        NSAlert(error: error).runModal()
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        requestQuit()
+        return false
     }
 
-    @objc private func newTab(_ sender: Any?) {
-        do { try tabs?.open(helper: helper) } catch { show(error) }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !quitting else { return .terminateLater }
+        let checkActivity = !signalQuit
+        signalQuit = false
+        guard manager?.canQuit(checkActivity: checkActivity) != false else { return .terminateCancel }
+        quitting = true
+        Task {
+            await launch?.value
+            await manager?.stop()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
-    @objc private func closeTab(_ sender: Any?) {
-        guard let tabs else { return }
-        if tabs.count > 1 { tabs.closeActive() } else { window?.performClose(sender) }
+    func applicationWillTerminate(_ notification: Notification) {
+        NativeHistory.shared.flush()
+        manager?.client.stop()
+        if let scratch { try? FileManager.default.removeItem(at: scratch) }
     }
 
-    @objc private func previousTab(_ sender: Any?) { tabs?.cycle(by: -1) }
-    @objc private func nextTab(_ sender: Any?) { tabs?.cycle(by: 1) }
-
-    private func makeWindow() -> NSWindow {
-        let frame = NSRect(x: 0, y: 0, width: 1050, height: 680)
-        let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                              backing: .buffered, defer: false)
-        window.title = "GenieTerm Native"
-        window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 260, height: 180)
-        window.tabbingMode = .disallowed
-        window.delegate = self
-        window.appearance = NSAppearance(named: .darkAqua)
-        if !window.setFrameUsingName("GenieTermNativeWindow") { window.center() }
-        window.setFrameAutosaveName("GenieTermNativeWindow")
-        return window
+    @objc private func invoke(_ item: NSMenuItem) {
+        guard let name = item.representedObject as? String else { return }
+        if name == "close-block", let panel = NSApp.keyWindow, !(panel is WorkspaceWindow) {
+            panel.performClose(item)
+            return
+        }
+        manager?.dispatch(name, value: String(item.tag))
     }
-
-    func windowDidBecomeKey(_ notification: Notification) { tabs?.active?.resumeDisplay() }
-    func windowDidDeminiaturize(_ notification: Notification) { tabs?.active?.resumeDisplay() }
-    func windowWillClose(_ notification: Notification) { tabs?.closeAll() }
-    func applicationWillTerminate(_ notification: Notification) { tabs?.closeAll() }
-
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     private func makeMenu() -> NSMenu {
         let bar = NSMenu()
@@ -103,38 +112,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             item.submenu = menu
             return menu
         }
+        @discardableResult
+        func command(_ menu: NSMenu, _ title: String, _ name: String, _ key: String = "",
+                     _ flags: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: #selector(invoke(_:)), keyEquivalent: key)
+            item.keyEquivalentModifierMask = flags
+            item.representedObject = name
+            item.target = self
+            return item
+        }
         let app = submenu("GenieTerm Native")
-        app.addItem(withTitle: "Hide GenieTerm Native", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        command(app, "Settings…", "settings", ",")
         app.addItem(.separator())
+        app.addItem(withTitle: "Hide GenieTerm Native", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit GenieTerm Native", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
+        let file = submenu("File")
+        command(file, "New Terminal", "terminal", "n")
+        command(file, "New Window", "new-window", "N")
+        command(file, "New Tab", "new-tab", "t")
+        command(file, "New Workspace…", "new-workspace")
+        file.addItem(.separator())
+        command(file, "Files", "files", "o")
+        command(file, "Editor", "editor")
+        command(file, "Browser", "browser")
+        command(file, "Host", "host")
+        file.addItem(withTitle: "Save", action: NSSelectorFromString("saveDocument:"), keyEquivalent: "s")
+        file.addItem(.separator())
+        command(file, "Close Block", "close-block", "w")
+        command(file, "Close Tab", "close-tab", "W")
+
         let edit = submenu("Edit")
-        edit.addItem(withTitle: "Copy", action: #selector(TerminalView.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Paste", action: #selector(TerminalView.paste(_:)), keyEquivalent: "v")
+        for (name, selector, key) in [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"), ("Cut", "cut:", "x"),
+                                      ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
+            edit.addItem(withTitle: name, action: NSSelectorFromString(selector), keyEquivalent: key)
+        }
+        command(edit, "Find…", "search", "f")
+        command(edit, "Command Palette…", "palette", "P")
+
+        let layout = submenu("Layout")
+        command(layout, "Split Right", "split-right", "d")
+        command(layout, "Split Down", "split-down", "D")
+        command(layout, "Zoom Block", "zoom", "m")
+        command(layout, "Toggle Multi-input", "multi-input", "i", [.control, .shift])
+        command(layout, "Show or Hide Tab Bar", "toggle-bar", "B")
+        command(layout, "Focus Block", "focus", "i")
+        for (arrow, direction) in [(NSLeftArrowFunctionKey, "left"), (NSRightArrowFunctionKey, "right"),
+                                   (NSUpArrowFunctionKey, "up"), (NSDownArrowFunctionKey, "down")] {
+            command(layout, "Focus " + direction.capitalized, "focus-" + direction, String(UnicodeScalar(arrow)!), [.control, .shift])
+        }
+        layout.addItem(.separator())
+        command(layout, "Rename Tab…", "rename-tab")
+        command(layout, "Move Tab Left", "tab-earlier")
+        command(layout, "Move Tab Right", "tab-later")
+        command(layout, "Rename Workspace…", "rename-workspace")
+        command(layout, "Move Workspace Earlier", "workspace-earlier")
+        command(layout, "Move Workspace Later", "workspace-later")
+        command(layout, "Delete Workspace…", "delete-workspace")
 
         let terminal = submenu("Terminal")
-        terminal.addItem(withTitle: "New Tab", action: #selector(newTab(_:)), keyEquivalent: "t").target = self
+        command(terminal, "Connect to SSH…", "ssh", "g")
+        command(terminal, "Reconnect Terminal", "reconnect", "R")
+        command(terminal, "Durable Sessions…", "sessions")
+        command(terminal, "Command AI…", "ai", " ", [.command, .shift])
+        command(terminal, "Explain Command with AI…", "explain")
+        command(terminal, "Fix Command with AI…", "fix")
+        command(terminal, "Complete Command", "completion", " ", .control)
+        command(terminal, "Command History…", "history")
+        command(terminal, "Inspect Output…", "inspector")
         terminal.addItem(.separator())
-        terminal.addItem(withTitle: "Previous Command", action: #selector(TerminalView.previousCommand(_:)),
-                         keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!))
-        terminal.addItem(withTitle: "Next Command", action: #selector(TerminalView.nextCommand(_:)),
-                         keyEquivalent: String(UnicodeScalar(NSDownArrowFunctionKey)!))
+        command(terminal, "Previous Command", "previous-command", String(UnicodeScalar(NSUpArrowFunctionKey)!), [.command, .shift])
+        command(terminal, "Next Command", "next-command", String(UnicodeScalar(NSDownArrowFunctionKey)!), [.command, .shift])
+        command(terminal, "Show Latest Output", "live-output", String(UnicodeScalar(NSRightArrowFunctionKey)!), [.command, .shift])
+        command(terminal, "Larger Text", "font-up", "=")
+        command(terminal, "Smaller Text", "font-down", "-")
+        command(terminal, "Reset Text Size", "font-reset", "0")
 
         let window = submenu("Window")
-        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        window.addItem(withTitle: "Close Tab", action: #selector(closeTab(_:)), keyEquivalent: "w").target = self
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "")
+        window.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "")
         // AppKit derives Shift from the braces when matching these menu equivalents.
-        for (name, selector, key) in [("Previous Tab", #selector(previousTab(_:)), "{"),
-                                      ("Next Tab", #selector(nextTab(_:)), "}")] {
-            window.addItem(withTitle: name, action: selector, keyEquivalent: key).target = self
-        }
-        NSApplication.shared.windowsMenu = window
+        command(window, "Previous Tab", "previous-tab", "{")
+        command(window, "Next Tab", "next-tab", "}")
+        for i in 1...9 { command(window, "Select Tab " + String(i), "tab-number", String(i)).tag = i }
+        NSApp.windowsMenu = window
+        let help = submenu("Help")
+        command(help, "Quick Start", "help", "?")
+        NSApp.helpMenu = help
         return bar
     }
 }
 
 let app = NSApplication.shared
-let delegate = AppDelegate()
+let delegate = MainActor.assumeIsolated { AppDelegate() }
 if FileManager.default.currentDirectoryPath == "/" {
     _ = FileManager.default.changeCurrentDirectoryPath(NSHomeDirectory())
 }

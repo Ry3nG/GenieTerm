@@ -8,6 +8,14 @@
 
 void *gt_open(const char *helper, uint16_t cols, uint16_t rows,
               void (*wake)(void *), void *context);
+void *gt_open_external(uint16_t cols, uint16_t rows, void (*wake)(void *), void *context);
+int64_t gt_feed(void *terminal, const uint8_t *bytes, size_t length, uint64_t epoch, uint64_t offset,
+                void (*reply)(void *, const uint8_t *, size_t), void *context);
+void gt_reset(void *terminal, uint16_t cols, uint16_t rows);
+void gt_configure(void *terminal, uint32_t history, const uint32_t colors[18]);
+char *gt_effects(void *terminal, uint8_t *bell);
+char *gt_link(void *terminal, int32_t row, uint16_t col);
+void gt_status(void *terminal, const char *status);
 const char *gt_last_error(void);
 void gt_close(void *terminal);
 void gt_input(void *terminal, const uint8_t *bytes, size_t length);
@@ -15,8 +23,12 @@ void gt_resize(void *terminal, uint16_t cols, uint16_t rows);
 void gt_scroll(void *terminal, int32_t delta);
 void gt_jump_command(void *terminal, int32_t direction);
 char *gt_snapshot(void *terminal);
+char *gt_search(void *terminal, const char *query, int32_t start, int32_t end);
 char *gt_text_range(void *terminal, int32_t start_col, int32_t start_row,
                     int32_t end_col, int32_t end_row);
 void gt_free_string(char *string);
+
+char *gt_take_commands(void *terminal);
+char *gt_retained_commands(void *terminal);
 
 #endif

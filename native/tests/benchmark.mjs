@@ -142,6 +142,7 @@ async function measure(kind, tabs, run) {
     for (const dir of ["data", "config", "tmp", "chromium"]) mkdirSync(join(home, dir));
     writeFileSync(join(home, ".zshrc"), rc);
     const env = { ...process.env, HOME: home, ZDOTDIR: home, CFFIXED_USER_HOME: home, SHELL: "/bin/zsh",
+      GENIETERM_NATIVE_HOME: home, GENIETERM_TEST_SECRETS: "1",
       TMPDIR: join(home, "tmp"), XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"),
       WAVETERM_CONFIG_HOME: join(home, "config"), WAVETERM_DATA_HOME: join(home, "data"),
       GENIETERM_SKIP_SINGLE_INSTANCE: "1" };

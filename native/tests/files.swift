@@ -1,0 +1,189 @@
+// Copyright 2026, GenieTerm. Apache-2.0.
+
+import AppKit
+
+@MainActor
+func testFiles(client: WaveClient) async throws {
+    let fm = FileManager.default
+    let changes = try SettingsEdits.values(["term:fontsize": "16", "term:scrollback": "0", "commandai:model": ""])
+    guard changes["term:fontsize"] as? Double == 16, changes["term:scrollback"] as? Int == 0,
+          changes["commandai:model"] is NSNull else { throw FileProblem("Settings value types differ from the schema.") }
+    let root = FileLocation(fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).path)
+    try fm.createDirectory(at: root.url, withIntermediateDirectories: false)
+    defer { try? fm.removeItem(at: root.url) }
+    let store = NativeFileStore(client: client)
+    let source = try root.child("src")
+    let target = try root.child("dest")
+    try await store.create(source, directory: true)
+    try await store.create(target, directory: true)
+    let note = try source.child("测试 #%.txt")
+    let link = try source.child("alias.txt")
+    let bytes = Data("测试文件\n".utf8)
+    try await store.save(note, bytes: bytes, baseline: nil, original: nil)
+    try fm.setAttributes([.posixPermissions: 0o750], ofItemAtPath: note.path)
+    try fm.createSymbolicLink(at: link.url, withDestinationURL: note.url)
+    let before = try await store.stat(link)
+    let replacement = Data("新的内容\r\n".utf8)
+    try await store.save(link, bytes: replacement, baseline: before, original: bytes)
+    let saved = try await store.stat(link)
+    guard saved?.link == true, saved?.mode == 0o750, try Data(contentsOf: note.url) == replacement else {
+        throw FileProblem("Save lost the file, mode or symlink.")
+    }
+    do {
+        try await store.save(link, bytes: bytes, baseline: before, original: bytes)
+        throw FileProblem("Stale save was accepted.")
+    } catch is FileConflict {}
+    do {
+        _ = try source.child("../escape")
+        throw FileConflict()
+    } catch is FileProblem {}
+    let remote = try source.parse("genie://demo/~/space #%.txt")
+    guard remote.uri == "genie://demo/~/space #%.txt" else { throw FileProblem("Remote path lost characters.") }
+
+    let pane = makeFileView(client: client, block: ["meta": source.block()], open: { _ in }) as! NativeFilesView
+    defer { pane.dispose() }
+    pane.frame = NSRect(x: 0, y: 0, width: 650, height: 400)
+    pane.layoutSubtreeIfNeeded()
+    await pane.reading?.value
+    guard pane.visible.count == 2, pane.content.bounds.height > 100 else {
+        throw FileProblem("File list failed: \(pane.status.stringValue).")
+    }
+    let table = (pane.content.subviews.first as? NSScrollView)?.documentView as! NSTableView
+    table.selectRowIndexes(IndexSet(integersIn: 0..<2), byExtendingSelection: false)
+    let drag = NSPasteboard.withUniqueName()
+    defer { drag.releaseGlobally() }
+    drag.writeObjects(table.selectedRowIndexes.compactMap { pane.tableView(table, pasteboardWriterForRow: $0) })
+    let dragged = NativeFilesView.sources(drag)
+    guard dragged.count == 2, dragged.contains(note), dragged.contains(link) else { throw FileProblem("Invalid drag items.") }
+    pane.enqueue(dragged, to: target)
+    await pane.transfer?.value
+    guard try await store.list(target).count == 2 else { throw FileProblem(pane.status.stringValue) }
+    let copy = try target.child(note.name)
+    let unique = try await store.uniqueName(copy, directory: false)
+    try await store.rename(copy, to: unique)
+    guard try Data(contentsOf: unique.url) == replacement, unique.name == "测试 #% 2.txt" else {
+        throw FileProblem("Copy or rename lost content.")
+    }
+    let nested = try source.child("nested")
+    let folder = try await store.stat(source)!
+    do {
+        try await store.copy(folder, to: nested, replacing: nil) { _ in }
+        throw FileConflict()
+    } catch is FileProblem {}
+    let cancelled = Task { try await store.copy(folder, to: target.child("interrupted"), replacing: nil) { _ in } }
+    cancelled.cancel()
+    do { _ = try await cancelled.value; throw FileProblem("Cancellation was ignored.") }
+    catch is CancellationError {}
+    guard try fm.contentsOfDirectory(atPath: target.path).count == 2 else { throw FileProblem("Unfinished transfer remained.") }
+
+    pane.navigate(note, edit: true)
+    await pane.reading?.value
+    guard let editor = pane.editor, editor.isEditable else { throw FileProblem("Editor unavailable.") }
+    editor.insertText("完成", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+    guard pane.dirty else { throw FileProblem("Editor change wasn't tracked.") }
+    await pane.save()
+    guard !pane.dirty, try String(contentsOf: note.url, encoding: .utf8) == "完成" else { throw FileProblem(pane.status.stringValue) }
+    guard editor.usesFindBar, pane.actionsMenu().item(withTitle: "Find and Replace…") != nil,
+          FileText.lineStart(2, in: "🐈\r\n好\n") == 4,
+          FileText.lineStart(3, in: "🐈\r\n好\n") == 6,
+          FileText.lineStart(4, in: "🐈\r\n好\n") == nil else { throw FileProblem("Editor navigation failed.") }
+    let rendered = try FileText.markdown("# Title\n\n- **Bold**\n- Plain", size: 13)
+    guard rendered.string == "Title\n•  Bold\n•  Plain",
+          let font = rendered.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, font.pointSize > 13 else {
+        throw FileProblem("Markdown lost its structure.")
+    }
+    let large = try source.child("large.log")
+    let first = String(repeating: "a", count: Int(NativeFileStore.pageSize) - 1) + "🐈"
+    try (Data(first.utf8) + Data(repeating: 66, count: NativeFileStore.editLimit)).write(to: large.url)
+    pane.navigate(large, edit: true)
+    await pane.reading?.value
+    guard pane.editor?.isEditable == false, pane.editor?.string == first else { throw FileProblem("Invalid first page.") }
+    pane.loadPage(1)
+    await pane.reading?.value
+    guard pane.editor?.string == String(repeating: "B", count: Int(NativeFileStore.pageSize) - 3) else {
+        throw FileProblem("Paging split a UTF-8 scalar.")
+    }
+
+    let web = makeFileView(client: client, block: ["meta": ["view": "web", "url": ""]], open: { _ in }) as! NativeWebView
+    defer { web.dispose() }
+    web.web.loadHTMLString("<p>A</p><p>B</p>", baseURL: nil)
+    for _ in 0..<200 {
+        if let values = try? await web.selector(["selector": "p", "opts": ["all": true, "inner": true]]), values == ["A", "B"] {
+            return
+        }
+        try await Task.sleep(nanoseconds: 25_000_000)
+    }
+    throw FileProblem("Web selector did not return the loaded page.")
+}
+
+@MainActor
+func testRemoteFiles(client: WaveClient, connection: String, directory: String) async throws {
+    guard !connection.isEmpty, connection != "local", directory.hasPrefix("/") else {
+        throw FileProblem("Remote test requires an isolated remote connection and absolute test directory.")
+    }
+    let store = NativeFileStore(client: client)
+    let fm = FileManager.default
+    let local = FileLocation(fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).path)
+    try fm.createDirectory(at: local.url, withIntermediateDirectories: false)
+    defer { try? fm.removeItem(at: local.url) }
+    let base = try FileLocation(directory, connection: connection).child("genieterm-" + UUID().uuidString)
+    try await store.connect(base)
+    try await store.create(base, directory: true)
+    do {
+        let source = try local.child("源 #%.txt")
+        let bytes = Data(String(repeating: "试验\n", count: 180_000).utf8)
+        try bytes.write(to: source.url)
+        let uploaded = try base.child(source.name)
+        try await store.copy(store.stat(source)!, to: uploaded, replacing: nil) { _ in }
+        let files = try await store.list(base)
+        guard files.map(\.location) == [uploaded], let remote = try await store.stat(uploaded) else {
+            throw FileProblem("SSH directory listing lost the uploaded file.")
+        }
+        let downloaded = try local.child("downloaded")
+        let untouched = Data("existing".utf8)
+        try untouched.write(to: downloaded.url)
+        let existing = try await store.stat(downloaded)
+        let interrupted = Task {
+            try await store.copy(remote, to: downloaded, replacing: existing) { progress in
+                if progress.bytes > 0 { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        do { _ = try await interrupted.value; throw FileProblem("Download continued after cancellation.") }
+        catch is CancellationError {}
+        guard try Data(contentsOf: downloaded.url) == untouched else { throw FileProblem("Partial download replaced the destination.") }
+        try await store.copy(remote, to: downloaded, replacing: existing) { _ in }
+        guard try Data(contentsOf: downloaded.url) == bytes else { throw FileProblem("SSH download differs from upload.") }
+        let name = try base.child("notes.md")
+        try await store.rename(uploaded, to: name)
+        let pane = makeFileView(client: client, block: ["meta": name.block(edit: true)], open: { _ in }) as! NativeFilesView
+        defer { pane.dispose() }
+        await pane.reading?.value
+        guard pane.editor?.isEditable == true, let before = pane.current else { throw FileProblem(pane.status.stringValue) }
+        let edited = Data("远程修改\n".utf8)
+        try await store.save(name, bytes: edited, baseline: before, original: bytes)
+        do {
+            try await store.save(name, bytes: bytes, baseline: before, original: bytes)
+            throw FileProblem("Concurrent remote edits were overwritten.")
+        } catch is FileConflict {}
+        let empty = try base.child("empty")
+        try await store.create(empty, directory: false)
+        let downloadedFolder = try local.child("folder")
+        try await store.copy(store.stat(base)!, to: downloadedFolder, replacing: nil) { _ in }
+        guard try Data(contentsOf: downloadedFolder.child(name.name).url) == edited,
+              try Data(contentsOf: downloadedFolder.child(empty.name).url).isEmpty else {
+            throw FileProblem("SSH directory download is incomplete.")
+        }
+        try await store.delete(empty)
+        guard try await store.stat(empty) == nil else { throw FileProblem("SSH delete failed.") }
+        let large = Data(repeating: 65, count: 8 * 1024 * 1024)
+        try await store.save(name, bytes: large, baseline: store.stat(name), original: edited)
+        guard let updated = try await store.stat(name), updated.size == large.count,
+              try await store.page(updated, index: 2)?.utf8.count == Int(NativeFileStore.pageSize) else {
+            throw FileProblem("SSH large document save or preview failed.")
+        }
+    } catch {
+        try? await store.delete(base)
+        throw error
+    }
+    try await store.delete(base)
+}

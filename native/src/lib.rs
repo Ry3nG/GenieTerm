@@ -38,6 +38,18 @@ struct Session {
 }
 
 impl Session {
+    fn new(cols: u16, rows: u16, wake: WakeFn, context: *mut c_void) -> Self {
+        Self {
+            screen: Mutex::new(Screen {
+                engine: Engine::new(cols, rows),
+                exit: None,
+            }),
+            pending: AtomicBool::new(false),
+            wake,
+            context: context as usize,
+        }
+    }
+
     fn notify(&self) {
         if !self.pending.swap(true, Ordering::AcqRel) {
             (self.wake)(self.context as *mut c_void);
@@ -59,12 +71,16 @@ enum Write {
 
 struct Window {
     session: Arc<Session>,
+    local: Option<Local>,
+}
+
+struct Local {
     interrupt: UnixStream,
     input: mpsc::Sender<Write>,
     writer: Option<thread::JoinHandle<()>>,
 }
 
-impl Drop for Window {
+impl Drop for Local {
     fn drop(&mut self) {
         // A blocked PTY paste must not hold the main thread during window teardown.
         let _ = self.interrupt.shutdown(Shutdown::Both);
@@ -83,15 +99,7 @@ impl Window {
         wake: WakeFn,
         context: *mut c_void,
     ) -> anyhow::Result<Self> {
-        let session = Arc::new(Session {
-            screen: Mutex::new(Screen {
-                engine: Engine::new(cols, rows),
-                exit: None,
-            }),
-            pending: AtomicBool::new(false),
-            wake,
-            context: context as usize,
-        });
+        let session = Arc::new(Session::new(cols, rows, wake, context));
         let (input, rx) = mpsc::channel();
         let output = Arc::clone(&session);
         let replies = input.clone();
@@ -151,9 +159,11 @@ impl Window {
             })?;
         Ok(Self {
             session,
-            interrupt,
-            input,
-            writer: Some(writer),
+            local: Some(Local {
+                interrupt,
+                input,
+                writer: Some(writer),
+            }),
         })
     }
 }
@@ -196,6 +206,134 @@ unsafe extern "C" fn gt_open(
 }
 
 #[no_mangle]
+extern "C" fn gt_open_external(
+    cols: u16,
+    rows: u16,
+    wake: Option<WakeFn>,
+    context: *mut c_void,
+) -> *mut Window {
+    let Some(wake) = wake else {
+        set_error("Missing window callback");
+        return ptr::null_mut();
+    };
+    let (cols, rows) = dimensions(cols, rows);
+    Box::into_raw(Box::new(Window {
+        session: Arc::new(Session::new(cols, rows, wake, context)),
+        local: None,
+    }))
+}
+
+type ReplyFn = extern "C" fn(*mut c_void, *const u8, usize);
+
+// A null reply handler suppresses terminal replies during file replay.
+#[no_mangle]
+unsafe extern "C" fn gt_feed(
+    window: *mut Window,
+    bytes: *const u8,
+    length: usize,
+    epoch: u64,
+    offset: u64,
+    reply_fn: Option<ReplyFn>,
+    context: *mut c_void,
+) -> i64 {
+    let Some(window) = window.as_ref() else {
+        return -1;
+    };
+    let bytes = if bytes.is_null() {
+        &[]
+    } else {
+        std::slice::from_raw_parts(bytes, length)
+    };
+    let (reply, deadline) = {
+        let mut screen = window.session.screen.lock().unwrap();
+        screen.engine.set_position(epoch, offset);
+        let reply = screen.engine.feed(bytes);
+        (reply, screen.engine.sync_deadline())
+    };
+    if let Some(callback) = reply_fn.filter(|_| !reply.is_empty()) {
+        callback(context, reply.as_ptr(), reply.len());
+    }
+    window.session.notify();
+    deadline.map_or(-1, |deadline| {
+        deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as i64
+            + 1
+    })
+}
+
+#[no_mangle]
+unsafe extern "C" fn gt_reset(window: *mut Window, cols: u16, rows: u16) {
+    if let Some(window) = window.as_ref() {
+        let (cols, rows) = dimensions(cols, rows);
+        window
+            .session
+            .screen
+            .lock()
+            .unwrap()
+            .engine
+            .reset(cols, rows);
+        window.session.notify();
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn gt_configure(window: *mut Window, history: u32, colors: *const [u32; 18]) {
+    if let (Some(window), Some(colors)) = (window.as_ref(), colors.as_ref()) {
+        window
+            .session
+            .screen
+            .lock()
+            .unwrap()
+            .engine
+            .configure(history.min(100_000) as usize, *colors);
+        window.session.notify();
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn gt_effects(window: *mut Window, bell: *mut u8) -> *mut c_char {
+    let Some(window) = window.as_ref() else {
+        return std::ptr::null_mut();
+    };
+    let mut screen = window.session.screen.lock().unwrap();
+    if let Some(out) = bell.as_mut() {
+        *out = std::mem::take(&mut screen.engine.bell) as u8;
+    }
+    screen
+        .engine
+        .clipboard
+        .take()
+        .and_then(|s| CString::new(s).ok())
+        .map_or(std::ptr::null_mut(), CString::into_raw)
+}
+
+#[no_mangle]
+unsafe extern "C" fn gt_link(window: *mut Window, row: i32, col: u16) -> *mut c_char {
+    let Some(window) = window.as_ref() else {
+        return ptr::null_mut();
+    };
+    window
+        .session
+        .screen
+        .lock()
+        .unwrap()
+        .engine
+        .hyperlink(row, col)
+        .and_then(|s| CString::new(s).ok())
+        .map_or(ptr::null_mut(), CString::into_raw)
+}
+
+#[no_mangle]
+unsafe extern "C" fn gt_status(window: *mut Window, status: *const c_char) {
+    if let Some(window) = window.as_ref() {
+        window.session.screen.lock().unwrap().exit =
+            (!status.is_null()).then(|| CStr::from_ptr(status).to_string_lossy().into_owned());
+        window.session.notify();
+    }
+}
+
+#[no_mangle]
 unsafe extern "C" fn gt_close(window: *mut Window) {
     if !window.is_null() {
         drop(Box::from_raw(window));
@@ -204,9 +342,9 @@ unsafe extern "C" fn gt_close(window: *mut Window) {
 
 #[no_mangle]
 unsafe extern "C" fn gt_input(window: *mut Window, bytes: *const u8, length: usize) {
-    if let Some(window) = window.as_ref() {
+    if let Some(local) = window.as_ref().and_then(|w| w.local.as_ref()) {
         if !bytes.is_null() && length > 0 {
-            let _ = window.input.send(Write::Bytes(
+            let _ = local.input.send(Write::Bytes(
                 std::slice::from_raw_parts(bytes, length).to_vec(),
             ));
         }
@@ -224,7 +362,9 @@ unsafe extern "C" fn gt_resize(window: *mut Window, cols: u16, rows: u16) {
             .unwrap()
             .engine
             .resize(cols, rows);
-        let _ = window.input.send(Write::Size(cols, rows));
+        if let Some(local) = &window.local {
+            let _ = local.input.send(Write::Size(cols, rows));
+        }
         window.session.notify();
     }
 }
@@ -297,8 +437,63 @@ unsafe extern "C" fn gt_text_range(
 }
 
 #[no_mangle]
+unsafe extern "C" fn gt_search(
+    window: *mut Window,
+    query: *const c_char,
+    start: i32,
+    end: i32,
+) -> *mut c_char {
+    let Some(window) = window.as_ref().filter(|_| !query.is_null()) else {
+        return ptr::null_mut();
+    };
+    let needle = CStr::from_ptr(query).to_string_lossy();
+    let rows = window
+        .session
+        .screen
+        .lock()
+        .unwrap()
+        .engine
+        .search(&needle, start, end);
+    json_string(&rows)
+}
+
+#[no_mangle]
 unsafe extern "C" fn gt_free_string(string: *mut c_char) {
     if !string.is_null() {
         drop(CString::from_raw(string));
     }
+}
+
+#[no_mangle]
+unsafe extern "C" fn gt_take_commands(window: *mut Window) -> *mut c_char {
+    let Some(window) = window.as_ref() else {
+        return ptr::null_mut();
+    };
+    let commands = window.session.screen.lock().unwrap().engine.take_commands();
+    if commands.is_empty() {
+        return ptr::null_mut();
+    }
+    json_string(&commands)
+}
+
+#[no_mangle]
+unsafe extern "C" fn gt_retained_commands(window: *mut Window) -> *mut c_char {
+    let Some(window) = window.as_ref() else {
+        return ptr::null_mut();
+    };
+    let commands = window
+        .session
+        .screen
+        .lock()
+        .unwrap()
+        .engine
+        .retained_commands();
+    json_string(&commands)
+}
+
+fn json_string(value: &impl Serialize) -> *mut c_char {
+    serde_json::to_vec(value)
+        .ok()
+        .and_then(|bytes| CString::new(bytes).ok())
+        .map_or(ptr::null_mut(), CString::into_raw)
 }

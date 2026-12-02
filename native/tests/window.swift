@@ -6,6 +6,21 @@ import AppKit
 struct WindowSmoke {
     @MainActor
     static func main() {
+        if CommandLine.arguments.last == "--workspace" {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            Task {
+                do {
+                    try await testIntegration()
+                    exit(0)
+                } catch {
+                    fputs(error.localizedDescription + "\n", stderr)
+                    exit(1)
+                }
+            }
+            app.run()
+            return
+        }
         do { try run() } catch {
             fputs(error.localizedDescription + "\n", stderr)
             exit(1)

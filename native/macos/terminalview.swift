@@ -14,10 +14,18 @@ struct ScreenCursor: Decodable, Equatable {
 }
 
 struct CommandMark: Decodable, Equatable {
+    let streamid: String
     let row: Int
     let text: String
     let exitcode: Int?
     let running: Bool
+    let started: Int64
+    let directory: String
+}
+
+struct ShellInput: Decodable, Equatable {
+    let text: String
+    let cursor: Int
 }
 
 struct Screen: Decodable {
@@ -26,6 +34,11 @@ struct Screen: Decodable {
     let lines: [[ScreenRun]]
     let cursor: ScreenCursor
     let appcursor, bracketedpaste, altscreen: Bool
+    let mouse, mousemotion, mousedrag, sgrmouse, utf8mouse, reportfocus: Bool
+    let atprompt, replace: Bool
+    let prompts: UInt64
+    let shell, directory: String
+    let input: ShellInput?
     let commands: [CommandMark]
     let latest: CommandMark?
     let exit: String?
@@ -54,24 +67,35 @@ private struct GridPoint: Comparable {
 
 final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     private var core: UnsafeMutableRawPointer?
+    var suggestions: PromptSuggestions?
+    var mirrored: ShellInput?
+    var inspectMark: String?
+    private var motionArea: NSTrackingArea?
+    private var wave: WaveTerminal?
     private var wake: ScreenWake?
     private(set) var screen: Screen?
-    private var windowTitle = "GenieTerm Native"
+    private(set) var windowTitle = "GenieTerm Native"
     private(set) var tabTitle = "Terminal"
     var titleChanged: (() -> Void)?
+    var presentTool: ((String) -> Void)?
+    var openLink: ((String) -> Void)?
+    var inputPeers: (() -> [TerminalView])?
     private let decoder = JSONDecoder()
     private let clipboard: NSPasteboard
-    private let font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+    private var font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+    private var options: [String: Any] = [:]
+    private var palette = [UInt32](repeating: .max, count: 18)
+    private var scrollback: UInt32 = 2000
+    var fontSize: Double { Double(font.pointSize) }
     private let left: CGFloat = 13
     private let top: CGFloat = 7
     private lazy var cellWidth = ("M" as NSString).size(withAttributes: [.font: font]).width
     private lazy var cellHeight = ceil(font.ascender - font.descender + font.leading + 1)
-    private lazy var fonts = [font, NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask),
-                              NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask),
-                              NSFontManager.shared.convert(font, toHaveTrait: [.boldFontMask, .italicFontMask])]
+    private lazy var fonts = fontFaces()
     private var colors = [Int: NSColor]()
     private var requestedCols = 0, requestedRows = 0
     private var start: GridPoint?, end: GridPoint?
+    private var keepSelection = false
     private var marked = NSAttributedString()
     private var markedSelection = NSRange(location: 0, length: 0)
     private var wheelRemainder: CGFloat = 0
@@ -82,6 +106,20 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     init(frame: NSRect, clipboard: NSPasteboard = .general) {
         self.clipboard = clipboard
         super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        screen?.atprompt == true && screen?.exit == nil ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard draggingEntered(sender) == .copy, let urls = sender.draggingPasteboard
+            .readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              !urls.isEmpty, urls.allSatisfy({ $0.path.rangeOfCharacter(from: .controlCharacters) == nil }) else { return false }
+        let paths = urls.map { "'" + $0.path.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        send(paths.joined(separator: " ") + " ")
+        return true
     }
 
     required init?(coder: NSCoder) {
@@ -90,8 +128,51 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     }
 
     func resumeDisplay() {
-        window?.title = windowTitle
+        if window?.firstResponder === self { window?.title = windowTitle }
         if deferredRead { scheduleRead() }
+    }
+
+    private func fontFaces() -> [NSFont] {
+        [font, NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask),
+         NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask),
+         NSFontManager.shared.convert(font, toHaveTrait: [.boldFontMask, .italicFontMask])]
+    }
+
+    func configure(settings: [String: Any], themes: [String: Any]) {
+        options = settings
+        let name = settings["term:theme"] as? String ?? ""
+        let theme = themes[name] as? [String: Any] ?? [:]
+        let base = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
+        let names = base + base.map { "bright" + $0.capitalized } + ["foreground", "background"]
+        let colors = names.map { key -> UInt32 in
+            guard let hex = theme[key] as? String, hex.hasPrefix("#"), hex.count == 7 else { return .max }
+            return UInt32(hex.dropFirst(), radix: 16) ?? .max
+        }
+        let limit = UInt32(clamping: settings["term:scrollback"] as? Int ?? 2000)
+        if colors != palette || scrollback != limit {
+            palette = colors
+            scrollback = limit
+            if let core { gt_configure(core, limit, colors) }
+        }
+        setFontSize(settings["term:fontsize"] as? Double ?? 14)
+        suggestions?.enabled = settings["term:commandcomposer"] as? Bool != false
+        suggestions?.inlineEnabled = settings["commandai:inline"] as? Bool != false
+        if suggestions?.enabled == false { suggestions?.dismiss() }
+        needsDisplay = true
+    }
+
+    func setFontSize(_ points: Double) {
+        let size = max(6, min(points, 72))
+        let family = options["term:fontfamily"] as? String ?? ""
+        let custom = family.isEmpty ? nil : NSFont(name: family, size: size)
+        let face = custom ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        guard face != font else { return }
+        font = face
+        fonts = fontFaces()
+        cellWidth = ("M" as NSString).size(withAttributes: [.font: font]).width
+        cellHeight = ceil(font.ascender - font.descender + font.leading + 1)
+        resizeGrid()
+        needsDisplay = true
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -116,9 +197,75 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     func close() {
         guard let handle = core else { return }
+        suggestions?.dismiss()
+        suggestions = nil
+        wave?.close()
+        wave = nil
         core = nil
         gt_close(handle)
         wake = nil
+    }
+
+    func open(client: WaveClient, tabID: String, block: [String: Any]) throws {
+        let (cols, rows) = gridSize()
+        let delivery = ScreenWake { [weak self] in self?.scheduleRead() }
+        guard let id = block["oid"] as? String,
+              let handle = gt_open_external(UInt16(cols), UInt16(rows), wakeTerminal,
+                                            Unmanaged.passUnretained(delivery).toOpaque()) else {
+            throw NSError(domain: "GenieTerm", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot initialize terminal."])
+        }
+        wake = delivery
+        core = handle
+        requestedCols = cols
+        requestedRows = rows
+        configureInput(client: client, block: block)
+        suggestions?.enabled = options["term:commandcomposer"] as? Bool != false
+        suggestions?.inlineEnabled = options["commandai:inline"] as? Bool != false
+        gt_configure(handle, scrollback, palette)
+        let channel = WaveTerminal(client: client, tabID: tabID, blockID: id, terminal: handle,
+                                   cols: UInt16(cols), rows: UInt16(rows))
+        channel.effects = { [weak self] bell, text in
+            guard let self else { return }
+            if bell {
+                if self.options["term:bellsound"] as? Bool == true { NSSound.beep() }
+                if self.options["term:bellindicator"] as? Bool == true, !NSApp.isActive {
+                    NSApp.requestUserAttention(.informationalRequest)
+                }
+            }
+            let mode = self.options["term:osc52"] as? String ?? "focus"
+            let focused = self.window?.isKeyWindow == true && self.window?.firstResponder === self
+            if let text, mode == "always" || (mode == "focus" && focused) {
+                self.clipboard.clearContents()
+                self.clipboard.setString(text, forType: .string)
+            }
+        }
+        wave = channel
+        readScreen()
+        Task {
+            guard wave === channel else { return }
+            do { try await channel.start() } catch {
+                guard wave === channel else { return }
+                tabTitle = error.localizedDescription
+                windowTitle = "GenieTerm Native — " + tabTitle
+                titleChanged?()
+            }
+        }
+    }
+
+    func reconnect() async throws { try await wave?.reconnect() }
+
+    // Background output stays in Rust until a CLI query or cache eviction
+    // explicitly needs its current state. Keep the next visible paint pending.
+    func currentGrid() -> Screen? {
+        guard window == nil, let core, let json = gt_snapshot(core) else { return screen }
+        deferredRead = true
+        defer { gt_free_string(json) }
+        return try? decoder.decode(Screen.self, from: Data(bytes: json, count: strlen(json)))
+    }
+
+    var canSuspend: Bool {
+        guard let grid = currentGrid(), !grid.altscreen, !hasMarkedText() else { return false }
+        return grid.exit != nil || (grid.atprompt && grid.latest?.running != true)
     }
 
     private func gridSize() -> (Int, Int) {
@@ -128,6 +275,10 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
+        resizeGrid()
+    }
+
+    private func resizeGrid() {
         guard let core else { return }
         let (cols, rows) = gridSize()
         guard cols != requestedCols || rows != requestedRows else { return }
@@ -135,6 +286,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         requestedRows = rows
         clearSelection()
         gt_resize(core, UInt16(cols), UInt16(rows))
+        wave?.resize(cols: UInt16(cols), rows: UInt16(rows))
         needsDisplay = true
     }
 
@@ -161,11 +313,12 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         lastRead = ProcessInfo.processInfo.systemUptime
         guard let next = try? decoder.decode(Screen.self, from: Data(bytes: json, count: strlen(json))) else {
             windowTitle = "GenieTerm Native — Invalid terminal snapshot"
-            window.title = windowTitle
+            if window.firstResponder === self { window.title = windowTitle }
             return
         }
         let old = screen
         screen = next
+        didUpdateInput(old: old, next: next)
         if old?.latest?.text != next.latest?.text || old?.latest?.running != next.latest?.running ||
             old?.latest?.exitcode != next.latest?.exitcode || old?.exit != next.exit || old == nil {
             if let reason = next.exit {
@@ -180,7 +333,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
                 tabTitle = "Terminal"
                 windowTitle = "GenieTerm Native"
             }
-            window.title = windowTitle
+            if window.firstResponder === self { window.title = windowTitle }
             titleChanged?()
         }
         guard let old, old.rows == next.rows, old.cols == next.cols, old.background == next.background,
@@ -262,7 +415,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
                 (run.text as NSString).draw(at: rect.origin, withAttributes: attrs)
             }
         }
-        for mark in screen.commands where (first..<limit).contains(mark.row) {
+        for mark in screen.commands where options["term:presentation"] as? String != "classic" && (first..<limit).contains(mark.row) {
             let tint = mark.running ? 0xe5ba70 : ((mark.exitcode ?? 0) != 0 ? 0xe97980 : 0x65bb9a)
             color(tint).setFill()
             let y = rowRect(mark.row).midY
@@ -272,7 +425,13 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         if cursor.visible && (first..<limit).contains(cursor.row) {
             let rect = cellRect(col: cursor.col, row: cursor.row)
             color(screen.foreground).setFill()
-            NSRect(x: rect.minX, y: rect.maxY - 2, width: rect.width, height: 2).fill()
+            switch options["term:cursor"] as? String {
+            case "block":
+                color(screen.foreground).withAlphaComponent(0.48).setFill()
+                rect.fill()
+            case "bar": NSRect(x: rect.minX, y: rect.minY, width: 2, height: rect.height).fill()
+            default: NSRect(x: rect.minX, y: rect.maxY - 2, width: rect.width, height: 2).fill()
+            }
         }
         if hasMarkedText() {
             let rect = cursorRect
@@ -312,24 +471,140 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        keepSelection = false
+        if reportMouse(event, button: 0) { return }
         let point = pointAt(event)
+        if event.modifierFlags.contains(.command) || event.clickCount >= 2, let screen, let core {
+            let visible = point.row + screen.offset
+            let col = min(screen.cols - 1, max(0, Int(floor((convert(event.locationInWindow, from: nil).x - left) / cellWidth))))
+            if event.modifierFlags.contains(.command), let url = gt_link(core, Int32(point.row), UInt16(clamping: col)) {
+                defer { gt_free_string(url) }
+                openLink?(String(cString: url))
+                return
+            }
+            var chars = Array(repeating: " ", count: screen.cols)
+            for run in screen.lines[visible] where run.col + run.width <= chars.count {
+                if run.text.count == run.width {
+                    for (index, ch) in run.text.enumerated() { chars[run.col + index] = String(ch) }
+                } else {
+                    chars[run.col] = run.text
+                    if run.width == 2 { chars[run.col + 1] = "" }
+                }
+            }
+            var first = col, limit = col + 1
+            if event.clickCount >= 3 { first = 0; limit = screen.cols }
+            else {
+                while first > 0, chars[first - 1] != " " { first -= 1 }
+                while limit < chars.count, chars[limit] != " " { limit += 1 }
+            }
+            if event.modifierFlags.contains(.command) {
+                let word = chars[first..<limit].joined().trimmingCharacters(in: CharacterSet(charactersIn: "\"'()<>,"))
+                openLink?(word)
+                return
+            }
+            keepSelection = true
+            start = GridPoint(col: first, row: point.row)
+            end = GridPoint(col: limit, row: point.row)
+            needsDisplay = true
+            return
+        }
+        if convert(event.locationInWindow, from: nil).x < left, let screen,
+           options["term:presentation"] as? String != "classic",
+           let mark = screen.commands.first(where: { $0.row == point.row + screen.offset }) {
+            inspectMark = mark.streamid
+            presentTool?("inspector")
+            return
+        }
         if !event.modifierFlags.contains(.shift) || start == nil { start = point }
         end = point
         needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if reportMouse(event, button: 32) { return }
+        keepSelection = false
         end = pointAt(event)
         needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
-        end = pointAt(event)
+        if reportMouse(event, button: 0, released: true) { return }
+        if !keepSelection { end = pointAt(event) }
+        if options["term:copyonselect"] as? Bool == true, selectedPoints != nil { copy(nil) }
         needsDisplay = true
     }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .iBeam)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let motionArea { removeTrackingArea(motionArea) }
+        motionArea = nil
+        guard screen?.mousemotion == true else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .inVisibleRect, .activeInKeyWindow], owner: self)
+        addTrackingArea(area)
+        motionArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) { _ = reportMouse(event, button: 35) }
+    override func otherMouseDown(with event: NSEvent) { _ = reportMouse(event, button: 1) }
+    override func otherMouseDragged(with event: NSEvent) { _ = reportMouse(event, button: 33) }
+    override func otherMouseUp(with event: NSEvent) { _ = reportMouse(event, button: 1, released: true) }
+    override func rightMouseDragged(with event: NSEvent) { _ = reportMouse(event, button: 34) }
+    override func rightMouseUp(with event: NSEvent) { _ = reportMouse(event, button: 2, released: true) }
+    override func rightMouseDown(with event: NSEvent) {
+        if reportMouse(event, button: 2) { return }
+        window?.makeFirstResponder(self)
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Paste", action: #selector(paste(_:)), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        for (title, action) in [("Inspect Command Output", "inspector"), ("Find in Terminal", "search"),
+                                ("Command History", "history"), ("Explain Selection", "explain")] {
+            let item = menu.addItem(withTitle: title, action: #selector(openTool(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = action
+        }
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    @objc private func openTool(_ item: NSMenuItem) {
+        if let action = item.representedObject as? String { presentTool?(action) }
+    }
+
+    private func reportMouse(_ event: NSEvent, button: Int, released: Bool = false) -> Bool {
+        guard let screen, screen.mouse && !event.modifierFlags.contains(.shift) else { return false }
+        if (button == 35 && !screen.mousemotion) || ((32...34).contains(button) && !screen.mousedrag) { return true }
+        let point = convert(event.locationInWindow, from: nil)
+        let x = max(1, min(screen.cols, Int(floor((point.x - left) / cellWidth)) + 1))
+        let y = max(1, min(screen.rows, Int(floor((point.y - top) / cellHeight)) + 1))
+        let mods = (event.modifierFlags.contains(.option) ? 8 : 0) + (event.modifierFlags.contains(.control) ? 16 : 0)
+        if screen.sgrmouse {
+            send("\u{1b}[<\(button + mods);\(x);\(y)" + (released ? "m" : "M"))
+        } else {
+            let code = (released ? 3 : button) + mods
+            let limit = screen.utf8mouse ? 2015 : 223
+            guard max(x, y) <= limit else { return true }
+            if screen.utf8mouse {
+                send("\u{1b}[M" + [code, x, y].map { String(UnicodeScalar($0 + 32)!) }.joined())
+            } else {
+                sendBytes(Data([27, 91, 77, UInt8(code + 32), UInt8(x + 32), UInt8(y + 32)]))
+            }
+        }
+        return true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        if screen?.reportfocus == true { send("\u{1b}[I") }
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        suggestions?.dismiss()
+        if screen?.reportfocus == true { send("\u{1b}[O") }
+        return super.resignFirstResponder()
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -338,6 +613,10 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         let lines = Int32(clamping: Int(wheelRemainder))
         guard lines != 0 else { return }
         wheelRemainder -= CGFloat(lines)
+        if screen?.mouse == true && !event.modifierFlags.contains(.shift) {
+            for _ in 0..<min(abs(Int(lines)), 100) { _ = reportMouse(event, button: lines > 0 ? 64 : 65) }
+            return
+        }
         if screen?.altscreen == true {
             let direction = lines > 0 ? "A" : "B"
             let sequence = (screen?.appcursor == true ? "\u{1b}O" : "\u{1b}[") + direction
@@ -350,19 +629,64 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     @objc func previousCommand(_ sender: Any?) { if let core { gt_jump_command(core, -1) } }
     @objc func nextCommand(_ sender: Any?) { if let core { gt_jump_command(core, 1) } }
 
-    @objc func copy(_ sender: Any?) {
+    func retainedCommands() -> [CommandMark] {
+        guard let core, let result = gt_retained_commands(core) else { return [] }
+        defer { gt_free_string(result) }
+        return (try? decoder.decode([CommandMark].self, from: Data(bytes: result, count: strlen(result)))) ?? []
+    }
+
+    func jump(to row: Int) {
+        guard let core, let screen else { return }
+        gt_scroll(core, Int32(clamping: -row - screen.offset))
+    }
+
+    func capturedText(from first: Int, to last: Int, grid: Screen? = nil) -> String {
+        guard let core, let screen = grid ?? screen, first <= last,
+              let str = gt_text_range(core, 0, Int32(clamping: first + screen.offset),
+                                      Int32(screen.cols), Int32(clamping: last + screen.offset)) else { return "" }
+        defer { gt_free_string(str) }
+        return String(String(cString: str).suffix(262144))
+    }
+
+    func search(_ query: String, rows: Range<Int>) -> [[Int]] {
+        guard let core, let json = gt_search(core, query, Int32(clamping: rows.lowerBound), Int32(clamping: rows.upperBound)) else { return [] }
+        defer { gt_free_string(json) }
+        return (try? decoder.decode([[Int]].self, from: Data(bytes: json, count: strlen(json)))) ?? []
+    }
+
+    var selectedText: String {
         guard let core, let screen, let (a, b) = selectedPoints,
-              let text = gt_text_range(core, Int32(clamping: a.col), Int32(clamping: a.row + screen.offset),
-                                       Int32(clamping: b.col), Int32(clamping: b.row + screen.offset)) else { return }
-        defer { gt_free_string(text) }
-        let pasteboard = clipboard
-        pasteboard.clearContents()
-        pasteboard.setString(String(cString: text), forType: .string)
+              let str = gt_text_range(core, Int32(a.col), Int32(clamping: a.row + screen.offset),
+                                      Int32(b.col), Int32(clamping: b.row + screen.offset)) else { return "" }
+        defer { gt_free_string(str) }
+        return String(cString: str)
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard selectedPoints != nil else { return }
+        var text = selectedText
+        if options["term:trimtrailingwhitespace"] as? Bool == true {
+            text = text.replacingOccurrences(of: #"(?m)[ \t]+$"#, with: "", options: .regularExpression)
+        }
+        clipboard.clearContents()
+        clipboard.setString(text, forType: .string)
+    }
+
+    override func selectAll(_ sender: Any?) {
+        guard let screen else { return }
+        start = GridPoint(col: 0, row: -screen.history)
+        end = GridPoint(col: screen.cols, row: screen.rows - 1)
+        needsDisplay = true
     }
 
     @objc func paste(_ sender: Any?) {
-        guard var text = clipboard.string(forType: .string) else { return }
-        text = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+        guard let text = clipboard.string(forType: .string) else { return }
+        pasteText(text)
+        for peer in inputPeers?() ?? [] { peer.pasteText(text) }
+    }
+
+    private func pasteText(_ value: String) {
+        var text = value.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
         if screen?.bracketedpaste == true {
             text = text.replacingOccurrences(of: "\u{1b}", with: "").replacingOccurrences(of: "\u{009b}", with: "")
             text = "\u{1b}[200~" + text + "\u{1b}[201~"
@@ -377,16 +701,42 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     }
 
     func send(_ text: String) {
-        guard let core, !text.isEmpty, screen?.exit == nil else { return }
+        suggestions?.submittedInput(text)
+        trackPromptInput(text)
+        sendBytes(Data(text.utf8))
+    }
+
+    private func sendBytes(_ data: Data) {
+        guard let core, !data.isEmpty, screen?.exit == nil else { return }
         clearSelection()
         if (screen?.offset ?? 0) > 0 { gt_scroll(core, -Int32.max) }
-        Array(text.utf8).withUnsafeBufferPointer { bytes in gt_input(core, bytes.baseAddress, bytes.count) }
+        if let wave { wave.input(data) }
+        else { data.withUnsafeBytes { gt_input(core, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) } }
+    }
+
+    private func typeText(_ text: String, event: NSEvent? = nil) {
+        send(text)
+        for peer in inputPeers?() ?? [] {
+            let translated = event.flatMap { TerminalKeys.sequence(for: $0, appCursor: peer.screen?.appcursor == true) }
+            peer.send(translated ?? text)
+        }
     }
 
     override func keyDown(with event: NSEvent) {
         if hasMarkedText() { interpretKeyEvents([event]); return }
+        if suggestions?.consume(event) == true { return }
+        if event.keyCode == 36, event.modifierFlags.contains(.shift), options["term:shiftenternewline"] as? Bool != false {
+            typeText("\n")
+            return
+        }
+        if event.modifierFlags.intersection([.option, .command, .control]) == .option,
+           options["term:macoptionismeta"] as? Bool == true, let raw = event.charactersIgnoringModifiers,
+           let byte = raw.utf8.first, (32..<127).contains(byte) {
+            typeText("\u{1b}" + raw)
+            return
+        }
         if let bytes = TerminalKeys.sequence(for: event, appCursor: screen?.appcursor == true) {
-            send(bytes)
+            typeText(bytes, event: event)
         } else if event.modifierFlags.contains(.command) {
             super.keyDown(with: event)
         } else {
@@ -396,12 +746,12 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     override func doCommand(by selector: Selector) {
         switch NSStringFromSelector(selector) {
-        case "insertNewline:", "insertLineBreak:": send("\r")
-        case "insertTab:": send("\t")
-        case "insertBacktab:": send("\u{1b}[Z")
-        case "deleteBackward:": send("\u{7f}")
-        case "deleteForward:": send("\u{1b}[3~")
-        case "cancelOperation:": send("\u{1b}")
+        case "insertNewline:", "insertLineBreak:": typeText("\r")
+        case "insertTab:": typeText("\t")
+        case "insertBacktab:": typeText("\u{1b}[Z")
+        case "deleteBackward:": typeText("\u{7f}")
+        case "deleteForward:": typeText("\u{1b}[3~")
+        case "cancelOperation:": typeText("\u{1b}")
         default: super.doCommand(by: selector)
         }
     }
@@ -417,6 +767,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     func validAttributesForMarkedText() -> [NSAttributedString.Key] { [.underlineStyle, .foregroundColor, .backgroundColor] }
 
     func setMarkedText(_ value: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        suggestions?.dismiss()
         let text = value as? NSAttributedString ?? NSAttributedString(string: value as? String ?? "")
         var insertedAt = 0
         if replacementRange.location != NSNotFound && NSMaxRange(replacementRange) <= marked.length {
@@ -443,7 +794,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     func insertText(_ value: Any, replacementRange: NSRange) {
         let text = (value as? NSAttributedString)?.string ?? value as? String ?? ""
         unmarkText()
-        send(text)
+        typeText(text)
     }
 
     func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {

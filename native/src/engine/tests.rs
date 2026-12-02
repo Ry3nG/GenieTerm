@@ -138,3 +138,34 @@ fn shell_restart_ends_running_command_and_restores_main_screen() {
     assert_eq!(snap.commands[0].exitcode, None);
     assert_eq!(term.text_range(0, 0, 0, 5), "$ vim");
 }
+
+#[test]
+fn replay_keeps_options_and_command_positions_across_chunk_boundaries() {
+    let mut engine = Engine::new(16, 3);
+    let stream = b"\x1b]16162;A\x07$ pwd\r\n\x1b]16162;C;{\"cmd64\":\"cHdk\"}\x07/tmp\r\n\x1b]16162;D;{\"exitcode\":0}\x07";
+    engine.configure(5, [0x123456; 18]);
+    engine.set_position(2, 600);
+    engine.feed(stream);
+    let first = serde_json::to_value(engine.snapshot()).unwrap();
+    engine.reset(16, 3);
+    engine.set_position(2, 600);
+    for chunk in stream.chunks(3) {
+        engine.feed(chunk);
+    }
+    let replay = serde_json::to_value(engine.snapshot()).unwrap();
+    assert_eq!(first["latest"]["streamid"], replay["latest"]["streamid"]);
+    assert_eq!(replay["foreground"], 0x123456);
+    engine.feed(b"\x1b]8;;https://example.org\x07link\x1b]8;;\x07");
+    assert_eq!(
+        engine.hyperlink(2, 0).as_deref(),
+        Some("https://example.org")
+    );
+    engine.feed(b"\x1b[?1000h\x1b[?1006h\x07\x1b]52;c;YWJj\x07");
+    assert!(engine.snapshot().sgrmouse && engine.snapshot().mouse && engine.bell);
+    assert_eq!(engine.clipboard.as_deref(), Some("abc"));
+    engine.feed(&b"\r\n".repeat(50));
+    assert_eq!(engine.snapshot().history, 5);
+    engine.reset(5, 2);
+    engine.feed("ab中文xyz\r\nlast".as_bytes());
+    assert_eq!(engine.search("中文X", -5, 2), vec![[-1, 0]]);
+}

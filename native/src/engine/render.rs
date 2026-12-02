@@ -31,31 +31,38 @@ fn dim(color: u32) -> u32 {
     channel(r) << 16 | channel(g) << 8 | channel(b)
 }
 
-pub(super) fn palette(term: &Term<Replies>, index: usize) -> u32 {
+pub(super) fn palette(term: &Term<Replies>, theme: &[u32; 18], index: usize) -> u32 {
     if index < alacritty_terminal::term::color::COUNT {
         if let Some(Rgb { r, g, b }) = term.colors()[index] {
             return u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
         }
     }
+    let choose = |i: usize, default| {
+        if theme[i] <= 0xffffff {
+            theme[i]
+        } else {
+            default
+        }
+    };
     match index {
-        0..16 => ANSI[index],
+        0..16 => choose(index, ANSI[index]),
         16..232 => {
             let n = (index - 16) as u32;
             let channel = |v: u32| if v == 0 { 0 } else { 55 + 40 * v };
             channel(n / 36) << 16 | channel(n / 6 % 6) << 8 | channel(n % 6)
         }
         232..=255 => (8 + 10 * (index - 232) as u32) * 0x010101,
-        257 => BACKGROUND,
-        259..=266 => dim(ANSI[index - 259]),
-        268 => dim(FOREGROUND),
-        _ => FOREGROUND,
+        257 => choose(17, BACKGROUND),
+        259..=266 => dim(choose(index - 259, ANSI[index - 259])),
+        268 => dim(choose(16, FOREGROUND)),
+        _ => choose(16, FOREGROUND),
     }
 }
 
-fn color(term: &Term<Replies>, color: Color) -> u32 {
+fn color(term: &Term<Replies>, theme: &[u32; 18], color: Color) -> u32 {
     match color {
-        Color::Named(name) => palette(term, name as usize),
-        Color::Indexed(index) => palette(term, usize::from(index)),
+        Color::Named(name) => palette(term, theme, name as usize),
+        Color::Indexed(index) => palette(term, theme, usize::from(index)),
         Color::Spec(Rgb { r, g, b }) => u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b),
     }
 }
@@ -99,11 +106,23 @@ pub struct Snapshot {
     pub appcursor: bool,
     pub bracketedpaste: bool,
     pub altscreen: bool,
+    pub mouse: bool,
+    pub mousemotion: bool,
+    pub mousedrag: bool,
+    pub sgrmouse: bool,
+    pub utf8mouse: bool,
+    pub reportfocus: bool,
+    pub atprompt: bool,
+    pub prompts: u64,
+    pub replace: bool,
+    pub shell: String,
+    pub directory: String,
+    pub input: Option<super::commands::Input>,
     pub commands: Vec<Command>,
     pub latest: Option<Command>,
 }
 
-fn runs(term: &Term<Replies>, cells: &[Cell]) -> Vec<Run> {
+fn runs(term: &Term<Replies>, theme: &[u32; 18], cells: &[Cell]) -> Vec<Run> {
     // Styled whitespace can fill a selected menu item or a full TUI line.
     let end = cells
         .iter()
@@ -128,8 +147,8 @@ fn runs(term: &Term<Replies>, cells: &[Cell]) -> Vec<Run> {
         } else {
             1
         };
-        let mut fg = color(term, cell.fg);
-        let mut bg = color(term, cell.bg);
+        let mut fg = color(term, theme, cell.fg);
+        let mut bg = color(term, theme, cell.bg);
         if flags.contains(Flags::DIM) {
             fg = dim(fg);
         }
@@ -177,7 +196,11 @@ fn runs(term: &Term<Replies>, cells: &[Cell]) -> Vec<Run> {
     runs
 }
 
-pub(super) fn snapshot(term: &Term<Replies>, tracker: &CommandTracker) -> Snapshot {
+pub(super) fn snapshot(
+    term: &Term<Replies>,
+    theme: &[u32; 18],
+    tracker: &CommandTracker,
+) -> Snapshot {
     let content = term.renderable_content();
     let offset = content.display_offset;
     let rows = term.screen_lines();
@@ -189,7 +212,13 @@ pub(super) fn snapshot(term: &Term<Replies>, tracker: &CommandTracker) -> Snapsh
         visible: content.cursor.shape != CursorShape::Hidden && (0..rows as i32).contains(&row),
     };
     let lines = (0..rows)
-        .map(|y| runs(term, &term.grid()[Line(y as i32 - offset as i32)][..]))
+        .map(|y| {
+            runs(
+                term,
+                theme,
+                &term.grid()[Line(y as i32 - offset as i32)][..],
+            )
+        })
         .collect();
     let (commands, latest) = tracker.visible(term);
     Snapshot {
@@ -199,11 +228,25 @@ pub(super) fn snapshot(term: &Term<Replies>, tracker: &CommandTracker) -> Snapsh
         history: term.history_size(),
         lines,
         cursor,
-        background: palette(term, NamedColor::Background as usize),
-        foreground: palette(term, NamedColor::Foreground as usize),
+        background: palette(term, theme, NamedColor::Background as usize),
+        foreground: palette(term, theme, NamedColor::Foreground as usize),
         appcursor: content.mode.contains(TermMode::APP_CURSOR),
         bracketedpaste: content.mode.contains(TermMode::BRACKETED_PASTE),
         altscreen: content.mode.contains(TermMode::ALT_SCREEN),
+        mouse: content.mode.intersects(TermMode::MOUSE_MODE),
+        mousemotion: content.mode.contains(TermMode::MOUSE_MOTION),
+        mousedrag: content
+            .mode
+            .intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION),
+        sgrmouse: content.mode.contains(TermMode::SGR_MOUSE),
+        utf8mouse: content.mode.contains(TermMode::UTF8_MOUSE),
+        reportfocus: content.mode.contains(TermMode::FOCUS_IN_OUT),
+        atprompt: tracker.atprompt && !content.mode.contains(TermMode::ALT_SCREEN),
+        prompts: tracker.prompts,
+        replace: tracker.replace,
+        shell: tracker.shell.clone(),
+        directory: tracker.directory.clone(),
+        input: tracker.input.clone(),
         commands,
         latest,
     }

@@ -17,6 +17,9 @@ use super::Replies;
 
 pub(super) enum Action {
     Prompt,
+    Directory(String),
+    Shell(String, bool),
+    Input(Option<Input>),
     Start(String),
     Finish(Option<i32>),
     Restart,
@@ -56,6 +59,14 @@ impl Perform for Observer {
         let [kind, op, tail @ ..] = fields else {
             return;
         };
+        if *kind == b"7" && op.starts_with(b"file://") && op.len() < 8192 {
+            let uri = String::from_utf8_lossy(op).into_owned();
+            self.event = Some(Mark {
+                genie: false,
+                action: Action::Directory(uri),
+            });
+            return;
+        }
         let genie = *kind == b"16162";
         if !genie && *kind != b"133" {
             return;
@@ -73,6 +84,22 @@ impl Perform for Observer {
         };
         let action = match *op {
             b"A" => Action::Prompt,
+            b"M" if genie => {
+                let Some(data) = json() else { return };
+                Action::Shell(
+                    data["shell"].as_str().unwrap_or("").to_owned(),
+                    data["promptreplace"].as_bool().unwrap_or(false),
+                )
+            }
+            b"I" if genie => Action::Input(json().and_then(|data| {
+                let source = data["buf64"].as_str()?;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(source)
+                    .ok()?;
+                let text = String::from_utf8(bytes).ok()?;
+                let cursor = usize::try_from(data["cur"].as_u64()?).ok()?;
+                (cursor <= text.chars().count()).then_some(Input { text, cursor })
+            })),
             b"C" => {
                 let text = json().and_then(|data| {
                     let encoded = data["cmd64"].as_str()?;
@@ -119,37 +146,61 @@ impl Perform for Observer {
 }
 
 struct Block {
+    streamid: String,
     anchor: Weak<CellExtra>,
     text: String,
     exitcode: Option<i32>,
     running: bool,
+    started: u64,
+    directory: String,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Input {
+    text: String,
+    cursor: usize,
 }
 
 #[derive(Clone, Serialize)]
 pub struct Command {
+    streamid: String,
     pub row: i32,
     pub text: String,
     pub exitcode: Option<i32>,
     pub running: bool,
+    pub started: u64,
+    pub directory: String,
 }
 
 impl Block {
     fn snapshot(&self, row: i32) -> Command {
         Command {
+            streamid: self.streamid.clone(),
             row,
             text: self.text.clone(),
             exitcode: self.exitcode,
             running: self.running,
+            started: self.started,
+            directory: self.directory.clone(),
         }
     }
 }
 
 #[derive(Default)]
 pub(super) struct CommandTracker {
+    pub offset: u64,
+    pub epoch: u64,
+    pub prompts: u64,
     blocks: VecDeque<Block>,
     prompt: Option<Weak<CellExtra>>,
     await_glyph: bool,
     genie_seen: bool,
+    pub atprompt: bool,
+    pub replace: bool,
+    pub shell: String,
+    pub directory: String,
+    pub input: Option<Input>,
+    pub finished: Vec<Command>,
 }
 
 impl CommandTracker {
@@ -178,6 +229,8 @@ impl CommandTracker {
             self.prompt = None;
             self.await_glyph = false;
             self.genie_seen = true;
+            self.atprompt = false;
+            self.input = None;
             return;
         }
         if term.mode().contains(TermMode::ALT_SCREEN) {
@@ -197,12 +250,24 @@ impl CommandTracker {
             self.await_glyph = false;
             return;
         }
-        if self.genie_seen && !mark.genie {
+        if self.genie_seen && !mark.genie && !matches!(mark.action, Action::Directory(_)) {
             return;
         }
         self.genie_seen |= mark.genie;
         match mark.action {
+            Action::Directory(uri) => self.directory = uri,
+            Action::Shell(name, replace) => {
+                self.shell = name;
+                self.replace = replace;
+            }
+            Action::Input(input) => self.input = input,
             Action::Prompt => {
+                self.prompts += 1;
+                self.atprompt = true;
+                self.input = Some(Input {
+                    text: String::new(),
+                    cursor: 0,
+                });
                 if let Some(last) = self.blocks.back_mut() {
                     last.running = false;
                 }
@@ -210,6 +275,8 @@ impl CommandTracker {
                 self.await_glyph = true;
             }
             Action::Start(text) => {
+                self.atprompt = false;
+                self.input = None;
                 self.await_glyph = false;
                 let anchor = self
                     .prompt
@@ -240,7 +307,15 @@ impl CommandTracker {
                 if self.blocks.len() == 500 {
                     self.blocks.pop_front();
                 }
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                let started = now.max(self.blocks.back().map_or(0, |last| last.started + 1));
                 self.blocks.push_back(Block {
+                    streamid: format!("{}:{}", self.epoch, self.offset),
+                    started,
+                    directory: self.directory.clone(),
                     anchor,
                     text,
                     exitcode: None,
@@ -251,10 +326,21 @@ impl CommandTracker {
                 if let Some(block) = self.blocks.back_mut().filter(|b| b.running) {
                     block.exitcode = code;
                     block.running = false;
+                    if self.finished.len() >= 500 {
+                        self.finished.drain(..250);
+                    }
+                    self.finished.push(block.snapshot(-1));
                 }
             }
             Action::Glyph | Action::Restart => unreachable!(),
         }
+    }
+
+    pub fn retained(&self, term: &Term<Replies>) -> Vec<Command> {
+        self.positions(term, term.topmost_line().0, term.screen_lines() as i32)
+            .into_iter()
+            .map(|(row, i)| self.blocks[i].snapshot(row))
+            .collect()
     }
 
     fn positions(&self, term: &Term<Replies>, from: i32, to: i32) -> Vec<(i32, usize)> {

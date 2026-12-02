@@ -16,9 +16,18 @@ case "$arch" in
 esac
 version=$(node -p 'require("./package.json").version')
 name="genie-$version-darwin.$suffix"
+installedBin=/Applications/GenieTerm.app/Contents/Resources/app.asar.unpacked/dist/bin
+server=${GENIETERM_NATIVE_SERVER:-"dist/bin/wavesrv.$suffix"}
+if [[ -z ${GENIETERM_NATIVE_SERVER:-} && ! -x "$server" ]]; then
+    if [[ -x "$installedBin/$name" && -x "$installedBin/wavesrv.$suffix" ]]; then
+        server="$installedBin/wavesrv.$suffix"
+    else
+        task native:server
+    fi
+fi
 helper=${GENIETERM_NATIVE_HELPER:-"dist/bin/$name"}
 if [[ -z ${GENIETERM_NATIVE_HELPER:-} && ! -x "$helper" ]]; then
-    installed="/Applications/GenieTerm.app/Contents/Resources/app.asar.unpacked/dist/bin/$name"
+    installed="$installedBin/$name"
     if [[ -x "$installed" ]]; then
         helper=$installed
     else
@@ -39,13 +48,15 @@ stage=$(mktemp -d "$target/bundle.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/GenieTerm Native.app"
 mkdir -p "$app/Contents/"{MacOS,Helpers,Resources}
-xcrun swiftc -O -target "$arch-apple-macosx$MACOSX_DEPLOYMENT_TARGET" \
+xcrun swiftc -O -whole-module-optimization -target "$arch-apple-macosx$MACOSX_DEPLOYMENT_TARGET" \
     -import-objc-header native/macos/native.h native/macos/*.swift \
     "$target/release/libgenieterm_native.a" -framework AppKit -framework CoreText \
     -framework Security -Xlinker -dead_strip -o "$app/Contents/MacOS/GenieTerm Native"
 cp native/macos/Info.plist "$app/Contents/Info.plist"
 cp build/icon.icns "$app/Contents/Resources/GenieTerm.icns"
 cp LICENSE NOTICE ACKNOWLEDGEMENTS.md "$app/Contents/Resources/"
+node native/build-commands.mjs "$app/Contents/Resources"
+node native/build-vdom.mjs "$app/Contents/Resources"
 "$cargo" metadata --locked --offline --format-version 1 --filter-platform "$rust_arch-apple-darwin" \
     --manifest-path native/Cargo.toml > "$stage/crates.json"
 node - "$stage/crates.json" > "$app/Contents/Resources/Rust-Licenses.txt" <<'JS'
@@ -62,7 +73,34 @@ for (const crate of packages.filter(crate => crate.source)) {
 }
 JS
 cp "$helper" "$app/Contents/Helpers/genie"
+cp "$server" "$app/Contents/Helpers/wavesrv"
+codesign --force --sign - --identifier dev.ry3ng.genieterm.native.server "$app/Contents/Helpers/wavesrv"
 codesign --force --sign - --identifier dev.ry3ng.genieterm.native.helper "$app/Contents/Helpers/genie"
+# wavesrv looks up the target OS and architecture when installing a remote helper.
+bin="$app/Contents/Resources/bin"
+mkdir -p "$bin"
+ln -s ../../Helpers/genie "$bin/$name"
+ln -s "$name" "$bin/wsh-${name#genie-}"
+if [[ ${GENIETERM_TEST_LOCAL_ONLY:-0} != 1 ]]; then
+    for targetOS in darwin linux windows; do
+        arches=(arm64 amd64)
+        [[ $targetOS != linux ]] || arches+=(mips mips64)
+        for targetArch in "${arches[@]}"; do
+            payload="genie-$version-$targetOS.${targetArch/amd64/x64}"
+            [[ $targetOS != windows ]] || payload+=".exe"
+            if [[ ! -f "$bin/$payload" && ! -f "dist/bin/$payload" && ! -f "$installedBin/$payload" ]]; then
+                task native:helper TARGET_OS="$targetOS" TARGET_ARCH="$targetArch"
+            fi
+        done
+    done
+fi
+for file in dist/bin/genie-"$version"-* "$installedBin"/genie-"$version"-*; do
+    [[ -f "$file" ]] || continue
+    payload=$(basename "$file")
+    [[ -e "$bin/$payload" ]] && continue
+    cp "$file" "$bin/$payload"
+    ln -s "$payload" "$bin/wsh-${payload#genie-}"
+done
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 
