@@ -2,7 +2,7 @@
 
 # Native macOS workspace
 
-GenieTerm Native is a separately installed macOS build. An AppKit window hosts native panes and menus. Rust runs the Alacritty terminal, tracks shell commands, searches scrollback and indexes CSV tables. The same Go workspace server and remote helpers used by GenieTerm 1.7.3 manage sessions, files, connection profiles and AI requests.
+GenieTerm Native is a separately installed macOS build. An AppKit window hosts native panes and menus. Rust runs the Alacritty terminal, tracks shell commands, searches scrollback and indexes CSV tables. The Go workspace server and remote helpers share the GenieTerm 1.7.3 protocol and manage sessions, files, connection profiles and AI requests.
 
 ## Build and open
 
@@ -14,7 +14,7 @@ task native:run
 task native:test
 ```
 
-The local build produces `native/target/GenieTerm Native.app`, ad-hoc signed for the build machine. It uses the CPU architecture of the build host and targets macOS 12 or newer. The build reuses the binaries in `dist/bin` or a version-matched installation of GenieTerm. It builds missing binaries using Task. Set `GENIETERM_NATIVE_SERVER` and `GENIETERM_NATIVE_HELPER` to override the local binaries. The bundle includes helper payloads for macOS, Linux and Windows hosts. CI uses the local helper for its loopback SSH fixture.
+The local build produces `native/target/GenieTerm Native.app`, ad-hoc signed for the build machine. It uses the CPU architecture of the build host and targets macOS 12 or newer. Task builds the server and helpers from this checkout. Set `GENIETERM_NATIVE_SERVER` and `GENIETERM_NATIVE_HELPER` to override the local binaries. The bundle includes helper payloads for macOS, Linux and Windows hosts. CI uses the local helper for its loopback SSH fixture.
 
 | Action | Shortcut |
 | --- | --- |
@@ -36,6 +36,8 @@ The default profile lives in `~/Library/Application Support/GenieTerm Native`. F
 The copy gets a new client identity. Existing sessions belong to the original application. Imported shells start fresh and imported command blocks require an explicit Reconnect. Saved passwords and API keys require re-entry. Native secret storage encrypts the server file with a per-profile key in the login Keychain. For development, use `GENIETERM_NATIVE_HOME` for an isolated directory. `--tabs N` creates a temporary profile unless this variable is set.
 
 One local server serves every window. The native client authenticates over loopback, subscribes to block-file events and reads missing bytes by file epoch and offset. Rust handles protocol replies for live bytes. Historical replay suppresses cursor replies, clipboard writes, notifications and duplicate history entries. Shell command locations include the offset within the file epoch, so reopening a retained command can recover its original output. Backing files have finite retention. Old imported entries may lack an exact position.
+
+The bundled Go binaries skip response tracking for one-way packets. Previously, concurrent packets with an empty request ID could cancel each other and stall SSH file streams. To apply the fix to a host already running the same helper version, choose **Install or Update Helper** in SSH Connections. Existing job managers keep their original binary until they exit.
 
 Only visible terminal panes draw. Others keep processing output. The tab cache releases idle terminal grids past the configured limit and reattaches them from the server on demand. Busy terminals and unsaved tools stay mounted. The local Unix-socket transport and earlier tab host remain available for regression tests.
 
@@ -96,7 +98,7 @@ On December 2, 2026, an 11-core M3 Pro with 18 GiB of RAM and macOS 26.5 ran Gen
 | 10 | GenieTerm 1.7.3 | 715.9 | 93.2 | 1.131 |
 | 10 | Native | 97.5 | 22.3 | 0.262 |
 
-The native build used 88% and 86% less idle memory with one and ten tabs, respectively. It processed the batches 3.5× and 4.2× as fast and used 70% and 77% less CPU time. The one-tab native footprint ranged from 69.1 to 192.6 MiB. The local test build preceded a change to initial VDOM rendering. VDOM was inactive in every run.
+The native build used 88% and 86% less idle memory with one and ten tabs, respectively. It processed the batches 3.5× and 4.2× as fast and used 70% and 77% less CPU time. The one-tab native footprint ranged from 69.1 to 192.6 MiB. This pass preceded two fixes for VDOM startup and one-way RPC delivery. VDOM was inactive in every run.
 
 Desktop focus and window placement affect these numbers. In a separate 12-launch pass before the final window-position check and settings additions, the one-tab medians were 67.6 MiB and 21.8 ms for Native, 417.1 MiB and 75.8 ms for 1.7.3. With ten tabs they were 95.2 MiB and 23.1 ms for Native, 433.1 MiB and 85.6 ms for 1.7.3. The Electron helper process accounted for much of the variation between passes. Both builds used the Go server throughout. These results apply to terminal throughput and resource consumption for this workload.
 

@@ -7,6 +7,8 @@ on:
             - "frontend/app/view/term/**"
             - "frontend/app/view/vdom/**"
             - "pkg/jobmanager/**"
+            - "pkg/wshutil/**"
+            - "pkg/streamclient/**"
             - "pkg/util/shellutil/shellintegration/**"
             - "Taskfile.yml"
             - ".github/workflows/native-terminal.yml"
@@ -34,6 +36,8 @@ jobs:
             - run: rustup toolchain install stable --profile minimal
             - name: Install shared command helpers
               run: npm ci --ignore-scripts --no-audit --no-fund
+            - name: Check request lifetimes and stream delivery
+              run: go test ./pkg/wshutil ./pkg/streamclient
             - name: Build and test the native window with the repository helper
               run: task native:test
             - name: Check benchmark driver and build window capture probe

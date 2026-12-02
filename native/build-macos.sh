@@ -16,24 +16,10 @@ case "$arch" in
 esac
 version=$(node -p 'require("./package.json").version')
 name="genie-$version-darwin.$suffix"
-installedBin=/Applications/GenieTerm.app/Contents/Resources/app.asar.unpacked/dist/bin
 server=${GENIETERM_NATIVE_SERVER:-"dist/bin/wavesrv.$suffix"}
-if [[ -z ${GENIETERM_NATIVE_SERVER:-} && ! -x "$server" ]]; then
-    if [[ -x "$installedBin/$name" && -x "$installedBin/wavesrv.$suffix" ]]; then
-        server="$installedBin/wavesrv.$suffix"
-    else
-        task native:server
-    fi
-fi
+[[ -n ${GENIETERM_NATIVE_SERVER:-} ]] || task native:server
 helper=${GENIETERM_NATIVE_HELPER:-"dist/bin/$name"}
-if [[ -z ${GENIETERM_NATIVE_HELPER:-} && ! -x "$helper" ]]; then
-    installed="$installedBin/$name"
-    if [[ -x "$installed" ]]; then
-        helper=$installed
-    else
-        task native:helper
-    fi
-fi
+[[ -n ${GENIETERM_NATIVE_HELPER:-} ]] || task native:helper
 if [[ ! -x "$helper" ]]; then
     echo "Missing executable GenieTerm helper: $helper" >&2
     exit 1
@@ -92,19 +78,13 @@ if [[ ${GENIETERM_TEST_LOCAL_ONLY:-0} != 1 ]]; then
         for targetArch in "${arches[@]}"; do
             payload="genie-$version-$targetOS.${targetArch/amd64/x64}"
             [[ $targetOS != windows ]] || payload+=".exe"
-            if [[ ! -f "$bin/$payload" && ! -f "dist/bin/$payload" && ! -f "$installedBin/$payload" ]]; then
-                task native:helper TARGET_OS="$targetOS" TARGET_ARCH="$targetArch"
-            fi
+            [[ $payload != "$name" ]] || continue
+            task native:helper TARGET_OS="$targetOS" TARGET_ARCH="$targetArch"
+            cp "dist/bin/$payload" "$bin/$payload"
+            ln -s "$payload" "$bin/wsh-${payload#genie-}"
         done
     done
 fi
-for file in dist/bin/genie-"$version"-* "$installedBin"/genie-"$version"-*; do
-    [[ -f "$file" ]] || continue
-    payload=$(basename "$file")
-    [[ -e "$bin/$payload" ]] && continue
-    cp "$file" "$bin/$payload"
-    ln -s "$payload" "$bin/wsh-${payload#genie-}"
-done
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 

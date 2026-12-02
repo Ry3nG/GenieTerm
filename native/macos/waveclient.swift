@@ -33,7 +33,7 @@ final class WaveClient {
 
     private let secrets: WaveSecrets
     private var secretSource: String?
-    private let session = URLSession(configuration: .ephemeral, delegate: LocalRequests(), delegateQueue: nil)
+    private var session: URLSession?
     private let environment = ProcessInfo.processInfo.environment
     private var server: Process?
     private var input: Pipe?
@@ -69,6 +69,7 @@ final class WaveClient {
         let task = Task {
             if server == nil { try await launch() }
             try Task.checkCancellation()
+            guard let session else { throw WaveError("GenieTerm server is disconnected.") }
             var request = try makeRequest(websocket + "/ws?stableid=electron")
             request.timeoutInterval = 15
             let ws = session.webSocketTask(with: request)
@@ -129,6 +130,8 @@ final class WaveClient {
                 guard let self, self.server === process else { return }
                 let error = WaveError("GenieTerm server stopped (\(process.terminationStatus)). Verify that the profile is writable and available.")
                 self.server = nil
+                self.session?.invalidateAndCancel()
+                self.session = nil
                 self.input = nil
                 self.http = ""
                 self.websocket = ""
@@ -139,6 +142,9 @@ final class WaveClient {
             }
         }
         try process.run()
+        // A restarted service can reuse the same port. Never reuse the old
+        // process's connection pool or allow its pending HTTP tasks to survive.
+        session = URLSession(configuration: .ephemeral, delegate: LocalRequests(), delegateQueue: nil)
         input = stdin
         server = process
         let deadline = Task {
@@ -220,6 +226,8 @@ final class WaveClient {
         disconnect(CancellationError())
         let process = server
         server = nil
+        session?.invalidateAndCancel()
+        session = nil
         try? input?.fileHandleForWriting.close()
         input = nil
         key = ""
@@ -271,7 +279,7 @@ final class WaveClient {
     }
 
     private func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let process = server
+        guard let session, let process = server else { throw WaveError("GenieTerm server is disconnected.") }
         let (data, result) = try await session.data(for: request)
         try Task.checkCancellation()
         guard server === process else { throw CancellationError() }
@@ -288,7 +296,9 @@ final class WaveClient {
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "service": service, "method": method, "args": args, "uicontext": uiContext,
         ])
-        let (bytes, _) = try await fetch(request)
+        let bytes: Data
+        do { (bytes, _) = try await fetch(request) }
+        catch let error as URLError { throw WaveError("\(service).\(method): \(error.localizedDescription)") }
         let result = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] ?? [:]
         guard result["success"] as? Bool == true else {
             throw WaveError(result["error"] as? String ?? "Invalid \(service).\(method) response.")
@@ -447,7 +457,9 @@ final class WaveClient {
     func rpc(_ command: String, _ data: Any, route: String = "wavesrv", timeoutMS: Int = 180_000) async throws -> Any {
         try Task.checkCancellation()
         var result: Any = NSNull()
-        for try await value in stream(command, data, route: route, timeoutMS: timeoutMS) { result = value }
+        do {
+            for try await value in stream(command, data, route: route, timeoutMS: timeoutMS) { result = value }
+        } catch let error as URLError { throw WaveError("\(command): \(error.localizedDescription)") }
         try Task.checkCancellation()
         return result
     }
