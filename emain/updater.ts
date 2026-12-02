@@ -25,10 +25,15 @@ import {
     launchMacUpdateInstaller,
 } from "./mac-update-installer";
 import { formatReleaseNotes, summarizeReleaseNotes } from "./update-release-notes";
-import { checkPackageFeed, usesPackageManagerUpdates } from "./updater-platform";
+import {
+    checkPackageFeed,
+    manualDesktopDownload,
+    ReleasesUrl,
+    restartAction,
+    usesPackageManagerUpdates,
+} from "./updater-platform";
 
-const ReleasesUrl = "https://github.com/Ry3nG/GenieTerm/releases";
-const UpdateFeedUrl = "https://github.com/Ry3nG/GenieTerm/releases/latest/download/";
+const UpdateFeedUrl = `${ReleasesUrl}/latest/download/`;
 const ChannelFileNotFoundCode = "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND";
 
 export let updater: Updater;
@@ -416,7 +421,8 @@ export class Updater {
         // one line of what's new and what a restart does; the full notes are a click away
         const detail = [
             this.availableUpdateSummary,
-            "Restarting takes a few seconds. Durable SSH sessions pick up where they left off; other open shells start fresh." +
+            restartAction(process.platform) +
+                " Your profile stays in place. Durable SSH sessions reconnect. Other shells start fresh." +
                 (installOnQuitAvailable ? " Choose Later to install when you quit." : ""),
         ]
             .filter(Boolean)
@@ -510,12 +516,22 @@ export class Updater {
     async showInstallerLaunchError(error: unknown) {
         console.error("unable to launch update installer", error);
         this.status = "ready";
-        await dialog.showMessageBox({
+        const help =
+            process.platform === "darwin"
+                ? "For a manual update, use the GenieTerm Desktop DMG for your Mac."
+                : process.platform === "win32"
+                  ? "For a manual update, run the .exe installer. To keep an unpacked copy, use the ZIP."
+                  : "Check that you can write to the AppImage and its folder, or replace it with the new AppImage.";
+        const { response } = await dialog.showMessageBox({
             type: "error",
             title: "GenieTerm Update",
             message: "GenieTerm could not start the update installer.",
-            detail: "The update is still downloaded. Try Restart Now again or install the latest release manually.",
+            detail: `The update is still downloaded. Try Restart Now again. ${help}`,
+            buttons: ["Close", "Open Release Page"],
+            defaultId: 0,
+            cancelId: 0,
         });
+        if (response === 1) await shell.openExternal(this.releasePageUrl());
     }
 
     async showCheckFailedMessage(error: unknown) {
@@ -533,22 +549,25 @@ export class Updater {
 
     releasePageUrl(): string {
         const version = this.availableUpdateInfo?.version;
-        return version ? `${ReleasesUrl}/tag/v${version}` : `${ReleasesUrl}/latest`;
+        return version && semver.valid(version) === version
+            ? `${ReleasesUrl}/tag/v${version}`
+            : `${ReleasesUrl}/latest`;
     }
 
     async showPackageUpdateDialog() {
         const version = this.availableUpdateInfo?.version;
-        const arch = process.arch == "arm64" ? "arm64" : "x64";
-        const debName = version ? `GenieTerm-linux-${arch}-${version}.deb` : `the .deb for ${arch}`;
+        const deb = manualDesktopDownload("deb", process.arch, version);
         const detail = [
             this.availableUpdateSummary,
-            `This copy was installed from a .deb, so update it the same way: download ${debName} from the release page and run sudo apt install ./${version ? debName : "<package>.deb"}.`,
+            deb
+                ? `To update your .deb installation, download the package and quit GenieTerm. In the download folder, run\n\nsudo apt install ./${deb.name}`
+                : "Download the .deb for your system and install it with your package manager.",
         ]
             .filter(Boolean)
             .join("\n\n");
         const { response } = await dialog.showMessageBox({
             type: "info",
-            buttons: ["Open Release Page", "Later"],
+            buttons: [deb ? "Download .deb" : "Open Release Page", "Later"],
             defaultId: 0,
             cancelId: 1,
             title: "GenieTerm Update",
@@ -556,18 +575,19 @@ export class Updater {
             detail,
         });
         if (response == 0) {
-            await shell.openExternal(this.releasePageUrl());
+            await shell.openExternal(deb?.url ?? this.releasePageUrl());
         }
     }
 
     async showManualInstallDialog(reason: string) {
         console.warn("macOS update cannot be installed in place:", reason);
         const version = this.availableUpdateInfo?.version;
-        const releasePageUrl = version ? `${ReleasesUrl}/tag/v${version}` : `${ReleasesUrl}/latest`;
+        const arch = app.runningUnderARM64Translation ? "arm64" : process.arch;
+        const dmg = manualDesktopDownload("dmg", arch, version);
         const canRevealDownload = this.availableUpdateFilePath != null;
-        const buttons = canRevealDownload
-            ? ["Open Release Page", "Show Downloaded Update", "Cancel"]
-            : ["Open Release Page", "Cancel"];
+        const buttons = [dmg ? "Download Desktop DMG" : "Open Release Page"];
+        if (canRevealDownload) buttons.push("Show Downloaded ZIP");
+        buttons.push("Cancel");
         const { response } = await dialog.showMessageBox({
             type: "warning",
             buttons,
@@ -575,10 +595,10 @@ export class Updater {
             cancelId: buttons.length - 1,
             title: "GenieTerm Update",
             message: "GenieTerm can't install this update automatically.",
-            detail: `${reason}\n\nGenieTerm is still running. To install manually, download the macOS zip from the release page, quit GenieTerm, and replace GenieTerm.app with the one in the zip.`,
+            detail: `${reason}\n\nOpen the GenieTerm Desktop DMG${canRevealDownload ? " or unzip the downloaded update" : ""}. Quit GenieTerm, then drag GenieTerm.app to Applications and replace the previous copy. Your profile stays in place.`,
         });
         if (response == 0) {
-            await shell.openExternal(releasePageUrl);
+            await shell.openExternal(dmg?.url ?? this.releasePageUrl());
             return;
         }
         if (canRevealDownload && response == 1) {

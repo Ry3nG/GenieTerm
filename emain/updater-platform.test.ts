@@ -7,11 +7,31 @@ import YAML from "yaml";
 import {
     checkPackageFeed,
     type FeedResponse,
+    manualDesktopDownload,
     type PackageFeedDeps,
+    restartAction,
     usesPackageManagerUpdates,
 } from "./updater-platform";
 
 describe("updater platform", () => {
+    it.each(["arm64", "x64"])("uses exact versioned Desktop downloads for %s", (arch) => {
+        const root = "https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.1";
+        expect(manualDesktopDownload("dmg", arch, "1.8.1")?.url).toBe(`${root}/GenieTerm-darwin-${arch}-1.8.1.dmg`);
+        expect(manualDesktopDownload("deb", arch, "1.8.1")?.url).toBe(`${root}/GenieTerm-linux-${arch}-1.8.1.deb`);
+    });
+
+    it("never builds a download URL or install command from invalid metadata", () => {
+        expect(manualDesktopDownload("dmg", "ia32", "1.8.1")).toBeNull();
+        expect(manualDesktopDownload("deb", "arm64")).toBeNull();
+        expect(manualDesktopDownload("deb", "arm64", "1.8.1/other")).toBeNull();
+    });
+
+    it("describes the installer used for Restart Now", () => {
+        expect(restartAction("darwin")).toContain("Desktop in place");
+        expect(restartAction("win32")).toMatch(/\.exe installer.*ZIP/);
+        expect(restartAction("linux")).toContain("AppImage");
+    });
+
     it("leaves .deb installs to the package manager and updates AppImages itself", () => {
         expect(usesPackageManagerUpdates("linux", {})).toBe(true);
         expect(usesPackageManagerUpdates("linux", { APPIMAGE: "/home/me/GenieTerm.AppImage" })).toBe(false);

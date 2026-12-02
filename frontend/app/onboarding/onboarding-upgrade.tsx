@@ -11,17 +11,16 @@ import { ClientModel } from "@/app/store/client-model";
 import { getApi, globalStore } from "@/app/store/global";
 import { disableGlobalKeybindings, enableGlobalKeybindings, globalRefocus } from "@/app/store/keymodel";
 import { modalsModel } from "@/app/store/modalmodel";
-import { isMacOS } from "@/util/platformutil";
+import { PLATFORM } from "@/util/platformutil";
 import { useAtomValue } from "jotai";
 import { useEffect, useRef } from "react";
 import { FeatureTourModel } from "./feature-tour-model";
-import { CurrentOnboardingVersion, isOlderThan, UpgradeReleases, WhatsNewTitle } from "./whatsnew";
+import { CurrentOnboardingVersion, upgradeNotesFor, WhatsNewTitle } from "./whatsnew";
 
 const ReleaseNotesUrl = `https://github.com/Ry3nG/GenieTerm/releases/tag/${CurrentOnboardingVersion}`;
 
 function UpgradeNotes({ lastVersion = "v0.0.0" }: { lastVersion?: string }) {
-    const unseen = UpgradeReleases.filter((release) => isOlderThan(lastVersion, release.version));
-    const releases = unseen.length ? unseen : UpgradeReleases.slice(0, 1);
+    const releases = upgradeNotesFor(lastVersion, PLATFORM);
     return (
         <div className="flex flex-col gap-6">
             {releases.map((release, index) => (
@@ -34,14 +33,6 @@ function UpgradeNotes({ lastVersion = "v0.0.0" }: { lastVersion?: string }) {
                     {release.items.map((item) => (
                         <FeatureRow key={item.title} size="lg" {...item} />
                     ))}
-                    {release.version === "v1.8.0" && isMacOS() && (
-                        <button
-                            className="cursor-pointer self-start text-[13px] text-foreground underline"
-                            onClick={() => getApi().openExternal("https://ry3ng.github.io/GenieTerm/#download")}
-                        >
-                            See Mac downloads and import instructions
-                        </button>
-                    )}
                 </section>
             ))}
         </div>

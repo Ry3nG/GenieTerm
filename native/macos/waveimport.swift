@@ -239,7 +239,11 @@ final class ProfileWelcome: NSObject, ObservableObject, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.backgroundColor = Chrome.panel
         window.delegate = self
-        window.contentView = NSHostingView(rootView: WelcomeView(page: self))
+        let content = NSHostingView(rootView: WelcomeView(page: self))
+        // Measuring wrapped labels at zero width can push this fixed window's
+        // minimum height far beyond the display and hide both import choices.
+        content.sizingOptions = []
+        window.contentView = content
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -297,8 +301,8 @@ private struct WelcomeView: View {
             HStack(spacing: 14) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 62, height: 62).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Welcome to GenieTerm").font(.system(size: 22, weight: .semibold))
-                    Text("The native app uses a separate profile. Your original stays unchanged.")
+                    Text("Welcome to GenieTerm Native").font(.system(size: 22, weight: .semibold))
+                    Text("Import once or start fresh. Your Desktop profile stays unchanged. The two apps don’t sync.")
                         .foregroundColor(Color(nsColor: Chrome.secondary))
                 }
             }
@@ -308,8 +312,8 @@ private struct WelcomeView: View {
                     .font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).help(page.data.path)
                 Divider()
-                Text("Quit GenieTerm Desktop to copy layouts, terminal output, history, settings, themes, custom tools and connections.")
-                Text("Shells start new sessions. Command blocks wait for Reconnect. You’ll need to enter stored passwords and API keys again.").foregroundStyle(.secondary)
+                Text("Quit Desktop to copy workspaces, terminal output, history, settings, themes, custom tools and connections.")
+                Text("Shells start fresh. Command blocks wait for Reconnect. Saved passwords and API keys aren’t copied.").foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true).padding(16)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: Chrome.raised)))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: Chrome.line)))

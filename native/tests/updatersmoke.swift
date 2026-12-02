@@ -38,6 +38,13 @@ func testNativeUpdates() throws {
           try parse(installed: "1.10.0") == nil, try parse(installed: "2.0.0") == nil else {
         throw WaveError("Native version comparison or architecture selection failed.")
     }
+    let patch = "GenieTerm-native-darwin-arm64-1.8.1.zip"
+    var candidate = asset
+    candidate["name"] = patch
+    candidate["browser_download_url"] = "https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.1/" + patch
+    guard try parse(["tag_name": "v1.8.1", "assets": [candidate]], installed: "1.8.0")?.url.lastPathComponent == patch else {
+        throw WaveError("An existing 1.8.0 native install missed its update.")
+    }
     func reject(_ operation: () throws -> Void) throws {
         do { try operation() }
         catch is WaveError { return }

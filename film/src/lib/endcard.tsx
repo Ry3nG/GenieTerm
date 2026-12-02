@@ -82,7 +82,7 @@ export const EndCard: React.FC<{ start: number; tagline?: string }> = ({ start, 
                         opacity: urlOpacity,
                     }}
                 >
-                    github.com/Ry3nG/GenieTerm
+                    ry3ng.github.io/GenieTerm
                 </div>
             </div>
         </AbsoluteFill>

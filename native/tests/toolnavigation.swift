@@ -59,14 +59,47 @@ func testToolNavigation(_ manager: WorkspaceManager, window: WorkspaceWindow, te
                           isARepeat: false, keyCode: 53) else { throw WaveError("No Escape event") }
         NSApp.sendEvent(event)
     }
-    guard let notes = NativeReleaseNotes(version: "1.8.0", markdown: "# GenieTerm 1.8\n\nNew release\n\n## Native on Mac\n\n- Inline tools"),
-          notes.summary == "New release", notes.highlights == ["Inline tools"] else { throw WaveError("Missing release highlights.") }
+    let markdown = """
+    # GenieTerm 1.8
+
+    Desktop download instructions
+
+    ## Native on Mac
+
+    Keep your native profile.
+
+    - Manual updates
+
+    ## Desktop
+
+    - Desktop update instructions
+    """
+    guard let notes = NativeReleaseNotes(version: "1.8.1", markdown: markdown),
+          notes.summary == "Keep your native profile.", notes.highlights == ["Manual updates"] else {
+        throw WaveError("What's New should show only native release highlights.")
+    }
     let noteDirectory = manager.client.dataDirectory
+    let marker = noteDirectory.appendingPathComponent("native-last-version")
+    try "1.8.0".write(to: marker, atomically: true, encoding: .utf8)
     notes.didLaunch(in: window, directory: noteDirectory, existingProfile: true)
     try assertInline("What's New")
     try escape()
     notes.didLaunch(in: window, directory: noteDirectory, existingProfile: true)
-    guard !panels.isPresented(in: window) else { throw WaveError("What's New reopened after dismissal.") }
+    guard !panels.isPresented(in: window), try String(contentsOf: marker, encoding: .utf8) == "1.8.1" else {
+        throw WaveError("What's New did not remember the native upgrade.")
+    }
+    if let path = ProcessInfo.processInfo.environment["GENIETERM_NATIVE_APP_PATH"], path.hasSuffix(".app/Contents/Resources") {
+        let url = URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent()
+        guard let bundle = Bundle(url: url), let release = NativeReleaseNotes.bundled(in: bundle),
+              !release.highlights.isEmpty else { throw WaveError("The bundle is missing its Native on Mac highlights.") }
+        try FileManager.default.removeItem(at: marker)
+        release.didLaunch(in: window, directory: noteDirectory, existingProfile: false)
+        guard !panels.isPresented(in: window) else { throw WaveError("What's New interrupted first launch.") }
+        release.show(in: window)
+        try assertInline("What's New")
+        try capture("whats-new")
+        try escape()
+    }
     terminal.send("hi\r")
     for _ in 0..<250 {
         if terminal.screen?.latest?.exitcode == 127 && terminal.screen?.atprompt == true { break }

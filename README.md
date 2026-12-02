@@ -1,14 +1,50 @@
 <div align="center">
   <img src="./assets/genieterm-logo.png" alt="" width="80">
   <h1>GenieTerm</h1>
-  <p>An open-source terminal for working across machines.</p>
+  <p>Run commands, edit remote files and reconnect to SSH sessions in one workspace.</p>
   <p>
-    <a href="https://ry3ng.github.io/GenieTerm/"><strong>Explore the product</strong></a> ·
-    <a href="https://github.com/Ry3nG/GenieTerm/releases/latest"><strong>Download</strong></a> ·
-    <a href="./CONTRIBUTING.md"><strong>Contribute</strong></a>
+    <a href="https://ry3ng.github.io/GenieTerm/#download"><strong>Download GenieTerm</strong></a> ·
+    <a href="#install">Installation help</a> ·
+    <a href="https://github.com/Ry3nG/GenieTerm/releases/latest">Release notes</a>
   </p>
-  <p>macOS · Linux · Windows &nbsp; / &nbsp; Apache-2.0</p>
+  <p>macOS · Windows · Linux &nbsp; / &nbsp; Apache-2.0</p>
 </div>
+
+## Install
+
+**New to GenieTerm?** [Download GenieTerm Desktop](https://ry3ng.github.io/GenieTerm/#download). Choose the package for your system.
+
+| System             | Recommended download           | How to install                                                               |
+| ------------------ | ------------------------------ | ---------------------------------------------------------------------------- |
+| macOS 13+          | DMG for Apple silicon or Intel | Check **About This Mac** for your chip, then drag GenieTerm to Applications. |
+| Windows x64        | EXE installer                  | Run the installer for your user account.                                     |
+| Linux x64 or arm64 | AppImage                       | Make the file executable and launch it. Requires glibc 2.28+ and FUSE 2.     |
+
+Both Mac apps lack Apple notarization. The Windows installer is unsigned. Your system may warn you on first launch. On Ubuntu 23.10 or later, use the Debian package to keep the app sandbox enabled.
+
+**Already using GenieTerm?** Open **Check for Updates** in your current app. Updating keeps your workspace and settings. No import is needed. If you use a Debian package or GenieTerm Native, install the update manually. On Windows, **Restart Now** runs the installer. To keep an unpacked copy, turn off **Install on quit** and use the new ZIP.
+
+<details>
+<summary>Low-memory Mac edition · Apple silicon</summary>
+
+[GenieTerm Native](https://ry3ng.github.io/GenieTerm/#native) is an optional Mac app that uses less memory for terminal sessions. It checks for updates and verifies the ZIP. Quit the app and replace it manually to install an update.
+
+To copy a Desktop workspace, quit Desktop and choose **Import a Copy** on the first native launch. The apps keep separate profiles and do not sync. Shells start fresh and saved credentials must be re-entered. If you already use Native or Preview, quit it and install the new native app to keep the same profile. [Features, measurements and limits](./docs/architecture/native-terminal.md).
+
+</details>
+
+<details>
+<summary>Installation help and other packages</summary>
+
+- **Mac** — If macOS blocks an app you downloaded from the official release and trust, review the warning in **System Settings → Privacy & Security**.
+- **Linux** — For the AppImage, run `chmod +x` with the downloaded filename. On Debian or Ubuntu, you can install the `.deb` with `sudo apt install ./package.deb`, replacing `package.deb` with the downloaded filename. Choose x64 for `x86_64` or arm64 for `aarch64` in the output of `uname -m`.
+- **Windows** — A ZIP is available for users who need an unpacked copy. [Windows installation and terminal notes](./docs/windows.md).
+
+[All release files and checksums](https://github.com/Ry3nG/GenieTerm/releases/latest)
+
+</details>
+
+## Inside GenieTerm Desktop
 
 <a href="https://ry3ng.github.io/GenieTerm/">
   <img src="./site/media/overview.jpg" alt="Watch the GenieTerm film: a coding agent working on a remote project, with its completed edits and tests beside the laptop." width="100%">
@@ -16,7 +52,7 @@
 
 <p align="center"><a href="https://ry3ng.github.io/GenieTerm/"><strong>▶ Watch the product film · 1:43</strong></a></p>
 
-Terminal, remote files, host tools and your own AI, in one workspace. Use the shortcuts in the tab bar to change SSH connections, open Files or Host, or find an earlier command. Fix and Explain stay in the terminal where you ran the command.
+Connect to an SSH host and install the offered `genie` helper to enable durable sessions. Open **Quick Start** in the command palette for a tour of the workspace.
 
 | In your workspace | What it does                                                                          |
 | ----------------- | ------------------------------------------------------------------------------------- |
@@ -27,42 +63,16 @@ Terminal, remote files, host tools and your own AI, in one workspace. Use the sh
 
 No account or telemetry. [How Command AI works](./docs/architecture/command-ai.md).
 
-## Look inside
-
 <table>
 <tr>
 <td width="50%"><strong>Terminal / agent session</strong><br><a href="./site/img/ui/terminal-reattached.png"><img src="./site/img/ui/terminal-reattached.png" alt="Generated terminal example showing a coding agent's completed changes and 42 passing tests after reconnecting."></a></td>
-<td width="50%"><strong>Files / project browser</strong><br><a href="./site/img/ui/files.png"><img src="./site/img/ui/files.png" alt="The DirectoryPreview component showing an example remote project's files."></a></td>
+<td width="50%"><strong>Files / project browser</strong><br><a href="./site/img/ui/files.png"><img src="./site/img/ui/files.png" alt="Files in a remote project."></a></td>
 </tr>
 <tr>
-<td width="50%"><strong>Host / machine overview</strong><br><a href="./site/img/ui/host.png"><img src="./site/img/ui/host.png" alt="The HostView component with example GPU, CPU, memory and process metrics."></a></td>
-<td width="50%"><strong>Command AI / review a fix</strong><br><a href="./site/img/ui/command-ai.png"><img src="./site/img/ui/command-ai.png" alt="The CommandAiSheet component explaining a build error and proposing commands."></a></td>
+<td width="50%"><strong>Host / machine overview</strong><br><a href="./site/img/ui/host.png"><img src="./site/img/ui/host.png" alt="GPU, CPU, memory and processes on a remote host."></a></td>
+<td width="50%"><strong>Command AI / review a fix</strong><br><a href="./site/img/ui/command-ai.png"><img src="./site/img/ui/command-ai.png" alt="Command AI explaining a build error and suggesting commands."></a></td>
 </tr>
 </table>
-
-## Install
-
-[**Latest stable release →**](https://github.com/Ry3nG/GenieTerm/releases/latest)
-
-**Apple silicon Macs** can also use [GenieTerm Native](./docs/architecture/native-terminal.md) on macOS 13 or later. The Rust terminal and Mac workspace use less memory for shells and load web views on demand. Download the native ZIP, unzip it and move the app to Applications. It checks for updates and verifies the download. You replace the app yourself.
-
-Quit Desktop before the first native launch to copy your workspaces, settings and history. Desktop keeps its original profile. Shells start fresh and saved credentials need to be entered again. Preview users can quit Preview and open the new app with their existing native profile.
-
-The cross-platform Desktop edition ships in these formats.
-
-| Platform              | Install                                                                       | Updates                                                 |
-| --------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------- |
-| **macOS 13+**         | Apple silicon or Intel DMG. Drag GenieTerm into Applications.                 | In the app                                              |
-| **Linux x64 / arm64** | Debian / Ubuntu: `.deb`. Other distributions: AppImage. Requires glibc 2.28+. | AppImage: in the app. `.deb`: download the new package. |
-| **Windows x64**       | Per-user `.exe` installer or unpacked `.zip` from the stable release.         | Installer: in the app. ZIP: replace the app files.      |
-
-**First launch on macOS:** the app is not notarized. After the first launch attempt, use **System Settings → Privacy & Security → Open Anyway**.
-
-**Linux:** install the downloaded package with `sudo apt install ./GenieTerm-linux-*.deb`, or make an AppImage executable with `chmod +x GenieTerm-linux-*.AppImage`. AppImage requires libfuse2. On Ubuntu 23.10 and later, use the `.deb` to keep Chromium's sandbox enabled.
-
-**Windows:** the installer is unsigned, so Windows may show an unknown-publisher or SmartScreen warning. Download it from this repository's releases. Install the new EXE over an earlier preview to retain your settings and workspaces. [Windows installation and terminal notes](./docs/windows.md).
-
-Connect to an SSH host and install the offered `genie` helper to enable durable sessions, command blocks and Host. The command palette's **Quick Start** walks through the workspace.
 
 ## Contribute
 

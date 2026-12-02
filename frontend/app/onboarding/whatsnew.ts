@@ -6,19 +6,40 @@ import lt from "semver/functions/lt";
 import parse from "semver/functions/parse";
 import type { FeatureItem } from "./onboarding-tour";
 
-type UpgradeRelease = { version: string; items: FeatureItem[] };
+type UpgradeRelease = { version: string; items: (FeatureItem & { platform?: NodeJS.Platform })[] };
 
 export const UpgradeReleases: UpgradeRelease[] = [
+    {
+        version: "v1.8.1",
+        items: [
+            {
+                platform: "darwin",
+                icon: "fa-desktop",
+                title: "Mac updates keep you on GenieTerm Desktop",
+                description:
+                    "Choose Restart Now to update this app and keep your profile. If you need to install manually, the update dialog now points you to the Desktop DMG for your Mac.",
+            },
+            {
+                platform: "win32",
+                icon: "fa-desktop",
+                title: "Clearer Windows update instructions",
+                description:
+                    "Restart Now runs the recommended .exe installer. If you use an unpacked ZIP and want to keep it that way, turn off Install on quit and replace the unpacked folder manually.",
+            },
+            {
+                platform: "linux",
+                icon: "fa-desktop",
+                title: "Linux updates match your installation",
+                description:
+                    "An AppImage updates in place. If you installed a .deb, keep using it. The update dialog links to the matching package and shows the install command.",
+            },
+        ],
+    },
     {
         version: "v1.8.0",
         items: [
             {
-                icon: "fa-terminal",
-                title: "A native edition for Apple silicon Macs",
-                description:
-                    "On macOS 13 or later, you can install a low-memory Rust terminal with Fix, Explain and History inside the workspace. Your current GenieTerm app and profile stay in place.",
-            },
-            {
+                platform: "darwin",
                 icon: "fa-laptop",
                 title: "Startup on earlier Macs",
                 description:
@@ -187,7 +208,7 @@ export const UpgradeReleases: UpgradeRelease[] = [
             {
                 icon: "fa-server",
                 title: "Host: GPUs, processes and ports",
-                description: "One view per machine, from this Mac to a GPU box over SSH. Find it on the widget rail.",
+                description: "See this computer or a GPU host over SSH. Find Host on the widget rail.",
             },
             {
                 icon: "fa-arrow-right-to-bracket",
@@ -209,4 +230,13 @@ export const WhatsNewTitle = "GenieTerm " + CurrentOnboardingVersion.slice(1);
 export function isOlderThan(lastVersion: string, version = CurrentOnboardingVersion): boolean {
     const last = parse(lastVersion) ?? coerce(lastVersion);
     return last == null || lt(last, version);
+}
+
+export function upgradeNotesFor(lastVersion: string, platform: NodeJS.Platform): UpgradeRelease[] {
+    const supported = UpgradeReleases.map(({ version, items }) => ({
+        version,
+        items: items.filter((item) => item.platform == null || item.platform === platform),
+    })).filter((release) => release.items.length > 0);
+    const unseen = supported.filter((release) => isOlderThan(lastVersion, release.version));
+    return unseen.length > 0 ? unseen : supported.slice(0, 1);
 }

@@ -96,7 +96,7 @@ const OverviewTitle: React.FC = () => {
                     filter: `blur(${(1 - lineIn) * 6}px)`,
                 }}
             >
-                The remote-native terminal.
+                Your terminal, across machines.
             </div>
         </AbsoluteFill>
     );
@@ -130,7 +130,7 @@ export const Overview: React.FC<{ audio?: string }> = ({ audio = "overview.wav" 
                 );
             })}
             <Sequence from={end} name="End">
-                <EndCard start={0} tagline="The remote-native terminal." />
+                <EndCard start={0} tagline="Your terminal, across machines." />
             </Sequence>
             <FilmGrain />
             {audio ? <Audio src={staticFile(audio)} /> : null}

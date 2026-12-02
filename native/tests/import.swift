@@ -1,6 +1,6 @@
 // Copyright 2026, GenieTerm. Apache-2.0.
 
-import Foundation
+import AppKit
 import SQLite3
 
 @MainActor
@@ -14,6 +14,17 @@ func testWaveImport(client: WaveClient) async throws {
     defer { try? fm.removeItem(at: root) }
     let source = WaveClient(profile: root.appendingPathComponent("a"))
     let target = root.appendingPathComponent("b")
+    let welcome = ProfileWelcome(data: source.dataDirectory, config: source.configDirectory, destination: target)
+    welcome.show(cancel: {})
+    try await Task.sleep(nanoseconds: 150_000_000)
+    guard let panel = NSApp.windows.first(where: { $0.delegate === welcome }) else {
+        throw WaveError("Import choices did not appear.")
+    }
+    panel.contentView?.layoutSubtreeIfNeeded()
+    guard panel.frame.height < 500, panel.frame.width < 640 else {
+        throw WaveError("Import choices extended outside the welcome window.")
+    }
+    welcome.close()
     func transfer() async throws {
         try await WaveImport.transfer(data: source.dataDirectory, config: source.configDirectory, to: target)
     }

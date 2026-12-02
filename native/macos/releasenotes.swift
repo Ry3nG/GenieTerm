@@ -8,20 +8,23 @@ struct NativeReleaseNotes {
     let summary: String
     let highlights: [String]
 
-    static func bundled() -> NativeReleaseNotes? {
-        guard let version = Bundle.main.object(forInfoDictionaryKey: "GenieTermVersion") as? String,
-              let url = Bundle.main.url(forResource: "ReleaseNotes", withExtension: "md"),
+    static func bundled(in bundle: Bundle = .main) -> NativeReleaseNotes? {
+        guard let version = bundle.object(forInfoDictionaryKey: "GenieTermVersion") as? String,
+              let url = bundle.url(forResource: "ReleaseNotes", withExtension: "md"),
               let markdown = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         return NativeReleaseNotes(version: version, markdown: markdown)
     }
 
     init?(version: String, markdown: String) {
-        let sections = markdown.components(separatedBy: "\n## ")
-        guard let intro = sections.first?.components(separatedBy: "\n\n").dropFirst().first, !intro.isEmpty else { return nil }
+        // The release introduction also serves Desktop users and can contain
+        // installation advice that doesn't apply to an existing native profile.
+        let sections = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n## ")
+        guard let native = sections.first(where: { $0.hasPrefix("Native on Mac\n") }) else { return nil }
+        let lines = native.components(separatedBy: "\n").dropFirst().filter { !$0.isEmpty }
         self.version = version
-        summary = intro.trimmingCharacters(in: .whitespacesAndNewlines)
-        highlights = sections.first { $0.hasPrefix("Native on Mac\n") }?
-            .components(separatedBy: "\n").filter { $0.hasPrefix("- ") }.map { String($0.dropFirst(2)) } ?? []
+        summary = lines.prefix(while: { !$0.hasPrefix("- ") }).joined(separator: " ")
+        highlights = lines.filter { $0.hasPrefix("- ") }.map { String($0.dropFirst(2)) }
+        guard !summary.isEmpty || !highlights.isEmpty else { return nil }
     }
 
     func didLaunch(in window: WorkspaceWindow, directory: URL, existingProfile: Bool) {
@@ -36,12 +39,14 @@ struct NativeReleaseNotes {
     }
 
     func show(in window: WorkspaceWindow) {
-        ToolPanels.shared.show("What's New", size: NSSize(width: 500, height: 360), in: window.host) { close in
+        let count = highlights.count + (summary.isEmpty ? 0 : 1)
+        let size = NSSize(width: 500, height: min(360, 160 + 55 * count))
+        ToolPanels.shared.show("What's New", size: size, in: window.host) { close in
             VStack(alignment: .leading, spacing: 14) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        Text("GenieTerm \(version)").font(.title2.bold())
-                        Text(summary).foregroundStyle(.secondary)
+                        Text("GenieTerm Native \(version)").font(.title2.bold())
+                        if !summary.isEmpty { Text(summary).foregroundStyle(.secondary) }
                         ForEach(highlights.indices, id: \.self) { index in
                             Label(highlights[index], systemImage: "checkmark.circle")
                                 .fixedSize(horizontal: false, vertical: true)
@@ -50,7 +55,7 @@ struct NativeReleaseNotes {
                 }
                 HStack {
                     if let url = URL(string: "https://github.com/Ry3nG/GenieTerm/releases/tag/v" + version) {
-                        Link("Release notes", destination: url)
+                        Link("Full release notes", destination: url)
                     }
                     Spacer()
                     Button("Done", action: close).keyboardShortcut(.defaultAction)

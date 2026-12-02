@@ -2,7 +2,7 @@
 
 # Native macOS workspace
 
-GenieTerm 1.8 includes a separately installed native workspace for Apple silicon Macs running macOS 13 or later. It uses AppKit for the window and SwiftUI for in-window tools. Rust runs the Alacritty terminal, tracks shell commands, searches scrollback and indexes CSV tables. The Go workspace server and remote helpers use the same version and protocol as GenieTerm Desktop and manage sessions, files, connection profiles and AI requests.
+[GenieTerm Desktop](../../README.md#install) is the recommended first install. GenieTerm Native is an optional, separately installed app for Apple silicon Macs running macOS 13 or later. It uses AppKit for the window and SwiftUI for in-window tools. Rust runs the Alacritty terminal, tracks shell commands, searches scrollback and indexes CSV tables. The Go workspace server and remote helpers use the same version and protocol as GenieTerm Desktop and manage sessions, files, connection profiles and AI requests.
 
 ## Build and open
 

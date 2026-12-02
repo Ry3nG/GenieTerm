@@ -239,9 +239,9 @@ private struct NativeUpdatePage: View {
                     if let release = updater.available {
                         Link("Release notes for \(release.version)", destination: release.notes)
                         if updater.archive != nil {
-                            Text("Verified ZIP in Downloads. Quit GenieTerm Native, unzip the download and replace GenieTerm Native.app. Keep your workspace profile.")
+                            Text("Download verified. Quit GenieTerm Native, unzip the file in Downloads and replace GenieTerm Native.app. Your native workspaces and settings stay in place.")
                         } else {
-                            Text("Version \(release.version) is available. Save the ZIP to Downloads and install it when you’re ready.")
+                            Text("GenieTerm Native \(release.version) is available. We verify the ZIP against the published checksum. You install it manually.")
                         }
                         Text("This release uses an ad-hoc signature and has no Apple notarization.")
                             .font(.caption).foregroundStyle(.secondary)

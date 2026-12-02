@@ -1,6 +1,24 @@
 // Copyright 2026, Command Line Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import semver from "semver";
+
+export const ReleasesUrl = "https://github.com/Ry3nG/GenieTerm/releases";
+
+export function manualDesktopDownload(format: "dmg" | "deb", arch: string, version?: string) {
+    if (!version || semver.valid(version) !== version || !["arm64", "x64"].includes(arch)) return null;
+    const platform = format === "dmg" ? "darwin" : "linux";
+    const name = `GenieTerm-${platform}-${arch}-${version}.${format}`;
+    return { name, url: `${ReleasesUrl}/download/v${version}/${name}` };
+}
+
+export function restartAction(platform: NodeJS.Platform): string {
+    if (platform === "darwin") return "Restart Now updates GenieTerm Desktop in place.";
+    if (platform === "win32") return "Restart Now runs the Windows .exe installer, even if you opened a ZIP copy.";
+    if (platform === "linux") return "Restart Now replaces this AppImage.";
+    return "Restart Now installs the update.";
+}
+
 // A .deb (or any non-AppImage Linux install) belongs to the system package manager, so GenieTerm
 // tells the user about new versions instead of downloading and replacing files it doesn't own.
 // AppImage builds update themselves like macOS and Windows.

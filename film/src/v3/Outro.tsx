@@ -78,7 +78,7 @@ export const Outro: React.FC = () => {
                 </div>
             </AbsoluteFill>
             <Sequence from={OUTRO_CARD - 20}>
-                <EndCard start={0} tagline="The remote-native terminal." />
+                <EndCard start={0} tagline="Your terminal, across machines." />
             </Sequence>
         </AbsoluteFill>
     );

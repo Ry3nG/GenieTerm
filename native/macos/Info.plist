@@ -8,7 +8,7 @@
     <key>CFBundleExecutable</key><string>GenieTerm Native</string>
     <key>CFBundleIconFile</key><string>GenieTerm.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>6</string>
+    <key>CFBundleVersion</key><string>7</string>
     <key>NSAppTransportSecurity</key>
     <dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
     <key>LSMinimumSystemVersion</key><string>13.0</string>

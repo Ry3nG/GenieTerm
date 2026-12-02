@@ -5,9 +5,9 @@
         "email": "gongzerui@team6907.org"
     },
     "productName": "GenieTerm",
-    "description": "Workspace-native terminal for commands, files, and durable sessions",
+    "description": "A terminal for local and remote work with persistent SSH sessions, file editing and host monitoring",
     "license": "Apache-2.0",
-    "version": "1.8.0",
+    "version": "1.8.1",
     "homepage": "https://github.com/Ry3nG/GenieTerm",
     "build": {
         "appId": "dev.ry3ng.genieterm"

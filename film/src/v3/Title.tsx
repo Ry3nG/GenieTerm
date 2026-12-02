@@ -13,7 +13,7 @@ import { LocalPrompt, Workspace, termCaretWorld } from "./workspace";
 
 export const TITLE_SIZE = 96;
 const NAME = "GenieTerm";
-const LINE = "The remote-native terminal.";
+const LINE = "Your terminal, across machines.";
 
 // The window's camera as the title hands over to "connect".
 export const WindowRise = {

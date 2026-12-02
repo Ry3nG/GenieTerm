@@ -340,7 +340,7 @@ struct NativeSettings: View {
         }
         card("Software updates") {
             switchRow("Check for stable releases automatically", "autoupdate:enabled", false)
-            Text("You choose when to download and install updates.").font(.caption).foregroundStyle(.secondary)
+            Text("GenieTerm Native verifies the ZIP you download. You install it manually.").font(.caption).foregroundStyle(.secondary)
             Button("Check for Updates…") {
                 if let window = ctx.anchor?.window as? WorkspaceWindow { NativeUpdater.shared.show(in: window.host) }
             }

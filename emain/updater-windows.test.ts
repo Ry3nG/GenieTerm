@@ -114,6 +114,13 @@ describe("Windows updater", () => {
         const updater = new Updater(Settings);
         mocks.listeners.get("update-downloaded")(DownloadedUpdate);
         await Promise.resolve();
+        expect(mocks.showMessageBox).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({
+                detail: expect.stringMatching(/Windows \.exe installer.*ZIP/),
+                buttons: ["Restart Now", "Later", "What's New"],
+            })
+        );
         mocks.listeners.get("error")(Object.assign(new Error("404"), { code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" }));
         mocks.listeners.get("checking-for-update")();
         mocks.listeners.get("download-progress")();

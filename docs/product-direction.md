@@ -4,6 +4,12 @@
 
 GenieTerm prioritizes a fast local terminal and reliable SSH, with remote files, port forwarding and session recovery available where the work happens. Opening the app should lead directly to an interactive terminal. Existing workspace data and remote-session compatibility must survive product simplification.
 
+## Distribution
+
+Recommend one app per platform for new installations. Desktop is the default on macOS, Windows and Linux. Native is an option for Apple silicon users who want lower memory use. An update must preserve the installed app and profile. Switching apps is a separate, voluntary action.
+
+Before making Native the default on Apple silicon, verify reliable in-place updates, migration and recovery with real profiles, Apple signing and notarization, and the most common workflows. Review support for other desktop systems separately from support for remote SSH hosts.
+
 ## Feature decisions
 
 | Capability                                          | Direction                    | Reason                                                                                                                                                                            |

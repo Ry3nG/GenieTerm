@@ -15,7 +15,7 @@ Update payload integrity is covered by the update manifests (`latest-mac.yml`, `
 
 ## Before publishing
 
-From 1.8.0 the release also includes `GenieTerm-native-darwin-arm64-X.Y.Z.zip` for macOS 13+. It has a separate bundle ID, profile and update path. Keep it out of the Desktop updater manifests. On Apple silicon, run `task native:package` and check the native workflow for the candidate SHA. Include a `## Native on Mac` section with plain bullet points in the release notes for native in-window highlights. The app bundles the versioned notes and reads the introduction and these bullets after an upgrade.
+From 1.8.0 the release also includes `GenieTerm-native-darwin-arm64-X.Y.Z.zip` for macOS 13+. It has a separate bundle ID, profile and update path. Keep it out of the Desktop updater manifests. On Apple silicon, run `task native:package` and check the native workflow for the candidate SHA. Include a `## Native on Mac` section with plain bullet points in the release notes for native in-window highlights. The app bundles the versioned notes and displays only the native section after an upgrade.
 
 1. Prepare the fix and write `docs/releases/vX.Y.Z.md`:
    - Start with `# GenieTerm X.Y`, then one short paragraph that sums up the release. The in-app update prompt shows that paragraph, with a What's New link to the rest.
@@ -94,14 +94,14 @@ Installation, server/generation, cross-platform helper, frontend and Electron pa
 
 ## How updates reach users
 
-All builds read the generic feed `https://github.com/Ry3nG/GenieTerm/releases/latest/download/`, which always serves the latest stable release. Prereleases are never offered through the feed.
+Desktop builds read the generic feed `https://github.com/Ry3nG/GenieTerm/releases/latest/download/`, which always serves the latest stable release. Prereleases are never offered through the feed.
 
 - **macOS.** Without a Developer ID, Squirrel.Mac can't install updates, so GenieTerm installs them itself:
   1. It downloads the zip in the background.
   2. On **Restart Now**, a helper re-checks the zip's SHA-512, bundle identity, version and signature.
   3. It waits for GenieTerm and `wavesrv` to exit, swaps the bundle and relaunches.
 
-  If anything fails, the original app comes back; the log is `~/Library/Logs/GenieTerm/updater-helper.log`. A copy running from a read-only location (a mounted dmg, App Translocation) gets the release page instead.
+  If anything fails, the original app comes back; the log is `~/Library/Logs/GenieTerm/updater-helper.log`. A copy running from a read-only location (a mounted dmg, App Translocation) gets a link to the matching Desktop DMG, or the release page if the package cannot be identified.
 
 - **Linux AppImage.** Updates itself through `latest-linux.yml` or `latest-linux-arm64.yml`, as long as the file and its folder are writable.
 - **Linux deb.** The package manager owns the install, so GenieTerm only reads the manifest's version and shows **Update Available**, pointing to the new `.deb`. There is no apt repository.
