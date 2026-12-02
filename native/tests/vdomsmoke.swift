@@ -81,6 +81,11 @@ func testVDOMContexts(_ manager: WorkspaceManager, window: WorkspaceWindow) asyn
         guard let ref = result as? String, ref.hasPrefix("block:") else { throw WaveError("Missing app ORef.") }
         return String(ref.dropFirst(6))
     }
+    func links(_ parent: ToolData) -> String {
+        let meta = parent["meta"] as? ToolData ?? [:]
+        return "version=\(parent["version"] ?? "?") children=\(parent["subblockids"] ?? []) " +
+            "inline=\(meta[AppSlot.inline.rawValue] ?? "-") toolbar=\(meta[AppSlot.toolbar.rawValue] ?? "-")"
+    }
     func wait(_ message: String, _ test: () -> Bool) async throws {
         for _ in 0..<400 {
             if test() { return }
@@ -89,7 +94,9 @@ func testVDOMContexts(_ manager: WorkspaceManager, window: WorkspaceWindow) asyn
         let states = pane.apps.map { slot, app in
             "\(slot) rendered=\(rendered.contains(app.id)), loading=\(app.view.web?.isLoading == true), \(app.view.message)"
         }
-        throw WaveError("VDOM timed out: \(message). \(states.joined(separator: ", "))")
+        let stored = try? await manager.object("block:" + pane.id)
+        throw WaveError("VDOM timed out: \(message). \(states.joined(separator: ", ")). " +
+                        "Local \(links(pane.object)). Stored \(stored.map(links) ?? "unavailable").")
     }
     let count = tab.panes.count
     let separate = try await create(["newblock": true, "magnified": true])
@@ -99,6 +106,13 @@ func testVDOMContexts(_ manager: WorkspaceManager, window: WorkspaceWindow) asyn
     let toolbar = try await create(["toolbar": ["toolbar": true, "height": "3em"]])
     let inline = try await create([:], persist: false)
     try await wait("both children rendered") { rendered.isSuperset(of: [inline, toolbar]) }
+    // Adding the toolbar resizes the shell while the inline context is being created.
+    let stored = try await manager.object("block:" + pane.id)
+    let meta = stored["meta"] as? ToolData ?? [:]
+    guard Set(stored["subblockids"] as? [String] ?? []) == [inline, toolbar],
+          meta[AppSlot.inline.rawValue] as? String == inline, meta[AppSlot.toolbar.rawValue] as? String == toolbar else {
+        throw WaveError("Resizing the terminal lost app subblocks. \(links(stored))")
+    }
     guard pane.apps[.toolbar]?.frame.height == 48, pane.inlineApp?.id == inline, term.window == nil,
           tab.panes.count == count else { throw WaveError("App subblocks changed the layout or hid the toolbar.") }
     pane.apps[.inline]?.action?(false)

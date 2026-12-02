@@ -219,7 +219,7 @@ final class NativeVDomView: NSView, NativeBlockLifecycle, WKNavigationDelegate {
 
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
         guard view === web else { return }
-        view.callAsyncJavaScript("await GenieVDOM.mount(id, route, ref)", arguments: [
+        view.callAsyncJavaScript("GenieVDOM.mount(id, route, ref)", arguments: [
             "id": blockID, "route": route, "ref": UUID().uuidString.lowercased()
         ], in: nil, in: .defaultClient) { [weak self] result in
             if let self, self.web === view, case .failure(let error) = result { self.show(error.localizedDescription) }

@@ -98,7 +98,7 @@ On December 2, 2026, an 11-core M3 Pro with 18 GiB of RAM and macOS 26.5 ran Gen
 | 10 | GenieTerm 1.7.3 | 715.9 | 93.2 | 1.131 |
 | 10 | Native | 97.5 | 22.3 | 0.262 |
 
-The native build used 88% and 86% less idle memory with one and ten tabs, respectively. It processed the batches 3.5× and 4.2× as fast and used 70% and 77% less CPU time. The one-tab native footprint ranged from 69.1 to 192.6 MiB. This pass preceded two fixes for VDOM startup and one-way RPC delivery. VDOM was inactive in every run.
+The native build used 88% and 86% less idle memory with one and ten tabs, respectively. It processed the batches 3.5× and 4.2× as fast and used 70% and 77% less CPU time. The one-tab native footprint ranged from 69.1 to 192.6 MiB. This pass used the original 1.7.3 server. Subsequent builds fixed races in one-way delivery, durable job cleanup and pane resize. Further runs have also shown slower outliers, including a native one-tab run with a median of 419 ms per batch. VDOM was inactive throughout.
 
 Desktop focus and window placement affect these numbers. In a separate 12-launch pass before the final window-position check and settings additions, the one-tab medians were 67.6 MiB and 21.8 ms for Native, 417.1 MiB and 75.8 ms for 1.7.3. With ten tabs they were 95.2 MiB and 23.1 ms for Native, 433.1 MiB and 85.6 ms for 1.7.3. The Electron helper process accounted for much of the variation between passes. Both builds used the Go server throughout. These results apply to terminal throughput and resource consumption for this workload.
 
