@@ -88,3 +88,51 @@ func TestOutputCoalescerReturnsToIdleAfterAQuietWindow(t *testing.T) {
 		t.Fatalf("a write after a quiet window should be forwarded immediately, got %q", got)
 	}
 }
+
+func TestOutputCoalescerReleasesBufferAfterBurst(t *testing.T) {
+	rec := &flushRecorder{}
+	// Drive the end of the active window ourselves to avoid timing assumptions.
+	c := MakeOutputCoalescer(time.Hour, 4, rec.flush)
+	c.inWindow = true
+	buf := []byte("abcd")
+	c.Write(buf)
+	copy(buf, "efgh")
+	c.Write(buf)
+	if got := rec.get(); len(got) != 2 || got[0] != "abcd" || got[1] != "efgh" {
+		t.Fatalf("corrupted burst: %q", got)
+	}
+	if cap(c.pending) < 4 || len(c.pending) != 0 {
+		t.Fatal("batch buffer not ready to reuse")
+	}
+	c.onWindowEnd()
+	if c.pending != nil || c.inWindow {
+		t.Fatal("idle terminal retained a batch")
+	}
+	c.inWindow = true
+	c.Write(buf)
+	c.Close()
+	if c.pending != nil {
+		t.Fatal("closed terminal retained a batch")
+	}
+}
+
+// One full batch during sustained output, excluding time spent in flushFn.
+func BenchmarkOutputBurst(b *testing.B) {
+	chunk := make([]byte, 4096)
+	for _, name := range []string{"ReleaseEachBatch", "ReuseDuringBurst"} {
+		b.Run(name, func(b *testing.B) {
+			c := MakeOutputCoalescer(time.Hour, OutputCoalesceMaxBytes, func([]byte) {})
+			c.inWindow = true
+			b.ReportAllocs()
+			b.SetBytes(OutputCoalesceMaxBytes)
+			for b.Loop() {
+				for range OutputCoalesceMaxBytes / len(chunk) {
+					c.Write(chunk)
+				}
+				if name == "ReleaseEachBatch" {
+					c.pending = nil
+				}
+			}
+		})
+	}
+}

@@ -41,6 +41,7 @@ function makeMarkdownWaveBlockKey(block: MarkdownContentBlockType): string {
 }
 
 export function transformBlocks(content: string): { content: string; blocks: Map<string, MarkdownContentBlockType> } {
+    if (!content.includes("@@@start ")) return { content, blocks: new Map() };
     const lines = content.split("\n");
     const blocks = new Map();
     let currentBlock = null;

@@ -315,7 +315,7 @@ tasks:
                 - VERSION
         cmds:
             - CGO_ENABLED=0 GOOS={{.GOOS}} GOARCH={{.GOARCH}} node scripts/run-timed.mjs "genie {{.GOOS}}/{{.GOARCH}}" go build -ldflags="-s -w -X main.BuildTime=$({{.DATE}} +'%Y%m%d%H%M') -X main.WaveVersion={{.VERSION}}" -o dist/bin/genie-{{.VERSION}}-{{.GOOS}}.{{.NORMALIZEDARCH}}{{.EXT}} cmd/wsh/main-wsh.go
-            - CGO_ENABLED=0 GOOS={{.GOOS}} GOARCH={{.GOARCH}} node scripts/run-timed.mjs "wsh {{.GOOS}}/{{.GOARCH}}" go build -ldflags="-s -w -X main.BuildTime=$({{.DATE}} +'%Y%m%d%H%M') -X main.WaveVersion={{.VERSION}}" -o dist/bin/wsh-{{.VERSION}}-{{.GOOS}}.{{.NORMALIZEDARCH}}{{.EXT}} cmd/wsh/main-wsh.go
+            - node -e "require('node:fs').copyFileSync('dist/bin/genie-{{.VERSION}}-{{.GOOS}}.{{.NORMALIZEDARCH}}{{.EXT}}', 'dist/bin/wsh-{{.VERSION}}-{{.GOOS}}.{{.NORMALIZEDARCH}}{{.EXT}}')"
         internal: true
 
     generate:

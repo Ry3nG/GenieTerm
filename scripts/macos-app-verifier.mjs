@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -72,6 +72,17 @@ export function verifyHelperBinaries(scope, binDir) {
     }
   }
   const staleVersionedHelpers = names.filter((name) => /^(genie|wsh)-/.test(name) && !isCurrentHelper(name));
+  for (const name of names.filter(isCurrentHelper)) {
+    const file = path.join(binDir, name);
+    verifyFile(scope, file, name);
+    const target = name.replace(/^wsh-/, "genie-");
+    if (lstatSync(file).isSymbolicLink() && readlinkSync(file) !== target) {
+      fail(scope, `unexpected helper link: ${name}`);
+    }
+    if (!names.includes(target) || !names.includes(name.replace(/^genie-/, "wsh-"))) {
+      fail(scope, `missing compatibility helper for ${name}`);
+    }
+  }
   if (staleVersionedHelpers.length > 0) {
     fail(scope, `stale helper binaries found: ${staleVersionedHelpers.join(", ")}`);
   }

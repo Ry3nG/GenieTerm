@@ -409,6 +409,9 @@ export class TermWrap {
         this.terminal.buffer.onBufferChange(() => {
             globalStore.set(this.altScreenActiveAtom, this.terminal.buffer.active.type === "alternate");
             this.scheduleCmdDecorationSync();
+            // A shell restart can leave the alternate screen via a local
+            // xterm write, without another PTY write callback.
+            this.runProcessIdleTimeout();
         });
 
         const dragoverHandler = (e: DragEvent) => {
@@ -929,16 +932,17 @@ export class TermWrap {
             this.streamBoundary.reset();
             this.localUrlScanner.reset();
             this.resetCmdBlocks();
+            this.runProcessIdleTimeout();
         } else if (msg.fileop == "append") {
-            const decodedData = base64ToArray(msg.data64);
             // appends published before a truncate can arrive after it; they belong to the
             // old file contents. termFileEpoch isn't known until the initial load finishes,
             // so held appends are filtered when they are drained.
             const appendEpoch = Number(msg.fileepoch ?? 0);
+            if (this.loaded && appendEpoch !== this.termFileEpoch) {
+                return;
+            }
+            const decodedData = base64ToArray(msg.data64);
             if (this.loaded) {
-                if (appendEpoch !== this.termFileEpoch) {
-                    return;
-                }
                 this.queueLiveAppend(decodedData, msg.offset);
             } else {
                 this.heldData.push({ data: decodedData, offset: msg.offset, fileEpoch: appendEpoch });
@@ -991,7 +995,8 @@ export class TermWrap {
         if (overlap >= data.length || this.disposed || epoch !== this.fileEpoch) {
             return;
         }
-        const fresh = data.slice(overlap);
+        // The append queue owns these bytes until the xterm write completes.
+        const fresh = overlap === 0 ? data : data.subarray(overlap);
         this.scanLocalUrls(fresh);
         await this.doTerminalWrite(fresh, offset + data.length, true, true);
     }
@@ -1037,6 +1042,7 @@ export class TermWrap {
                 this.dataBytesProcessed += data.length;
             }
             this.lastUpdated = Date.now();
+            this.runProcessIdleTimeout();
             resolve();
         });
         return prtn;
@@ -1282,14 +1288,19 @@ export class TermWrap {
         this.searchAddon[direction === "next" ? "findNext" : "findPrevious"](text, options);
     }
 
+    private canCacheData(): boolean {
+        return (
+            this.loaded &&
+            !this.disposed &&
+            (this.cmdBlocksCacheDirty || this.dataBytesProcessed >= MinDataProcessedForCache) &&
+            !this.inSyncTransaction &&
+            this.streamBoundary.isSafe &&
+            this.terminal.buffer.active.type === "normal"
+        );
+    }
+
     processAndCacheData() {
-        if (
-            this.disposed ||
-            this.inSyncTransaction ||
-            this.terminal.buffer.active.type !== "normal" ||
-            !this.streamBoundary.isSafe ||
-            (this.dataBytesProcessed < MinDataProcessedForCache && !this.cmdBlocksCacheDirty)
-        ) {
+        if (!this.canCacheData()) {
             return;
         }
         if (this.serializeAddon == null) {
@@ -1306,6 +1317,7 @@ export class TermWrap {
                 .catch((error) => {
                     this.serializeAddonLoad = null;
                     console.error("Terminal serializer load failed", error);
+                    this.runProcessIdleTimeout();
                 });
             return;
         }
@@ -1360,7 +1372,10 @@ export class TermWrap {
     }
 
     runProcessIdleTimeout() {
-        if (this.disposed) {
+        // OSC command updates and parser/buffer transitions are complete in
+        // the write callback. Schedule once from there (or after initial load)
+        // so clean terminals and idle alternate screens need no polling.
+        if (this.cacheTimer != null || this.cacheIdleCallback != null || !this.canCacheData()) {
             return;
         }
         this.cacheTimer = window.setTimeout(() => {
@@ -1371,7 +1386,6 @@ export class TermWrap {
                     return;
                 }
                 this.processAndCacheData();
-                this.runProcessIdleTimeout();
             });
         }, 5000);
     }

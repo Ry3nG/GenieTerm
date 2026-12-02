@@ -24,7 +24,14 @@ export class TerminalStreamBoundaryTracker {
     }
 
     feed(data: Uint8Array): void {
-        for (const byte of data) {
+        for (let i = 0; i < data.length; i++) {
+            // In ground state only ESC and non-ASCII bytes can start a
+            // sequence. A split UTF-8 character must still see the next byte.
+            if (this.state === "ground" && this.utf8Remaining === 0) {
+                while (i < data.length && data[i] < 0x80 && data[i] !== 0x1b) i++;
+                if (i === data.length) break;
+            }
+            const byte = data[i];
             if (this.utf8Remaining > 0) {
                 if (byte >= 0x80 && byte <= 0xbf) {
                     this.utf8Remaining--;

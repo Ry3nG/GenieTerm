@@ -74,11 +74,22 @@ const (
 	FileOp_Invalidate = "invalidate"
 )
 
+// Non-persistent file events are marshaled synchronously in Broker.Publish.
+// encoding/json writes Data64 directly as a base64 string. The caller can
+// reuse its read buffer after Publish returns.
 type WSFileEventData struct {
 	ZoneId    string `json:"zoneid"`
 	FileName  string `json:"filename"`
 	FileOp    string `json:"fileop"`
-	Data64    string `json:"data64"`
+	Data64    []byte `json:"data64" tstype:"string"`
 	Offset    int64  `json:"offset"`
 	FileEpoch int64  `json:"fileepoch"`
+}
+
+// FileEventBytes keeps an empty payload encoded as "" even for a nil slice.
+func FileEventBytes(data []byte) []byte {
+	if data == nil {
+		return []byte{}
+	}
+	return data
 }

@@ -33,6 +33,23 @@ function deleteXattrRecursive(attributeName, targetPath) {
     childProcess.execFileSync("xattr", ["-dr", attributeName, targetPath], { stdio: "ignore" });
 }
 
+// The cross-platform helpers are unpacked files. Preserve every historical
+// wsh path, but sign and ship only one executable per target on POSIX.
+function linkHelperAliases(resources) {
+    const dir = path.join(resources, "app.asar.unpacked", "dist", "bin");
+    for (const name of fs.readdirSync(dir)) {
+        if (!name.startsWith("wsh-" + pkg.version + "-")) continue;
+        const target = name.replace(/^wsh-/, "genie-");
+        const alias = path.join(dir, name);
+        const binary = path.join(dir, target);
+        if (!fs.lstatSync(binary).isFile() || !fs.readFileSync(alias).equals(fs.readFileSync(binary))) {
+            throw new Error("Mismatched compatibility helper " + name);
+        }
+        fs.unlinkSync(alias);
+        fs.symlinkSync(target, alias);
+    }
+}
+
 /**
  * @type {import('electron-builder').Configuration}
  * @see https://www.electron.build/configuration/configuration
@@ -170,8 +187,12 @@ const config = {
         if (context.electronPlatformName === "linux" && Arch[context.arch] !== process.arch) {
             throw new Error("Linux packaging requires a native runner for each architecture (including wavesrv)");
         }
+        if (context.electronPlatformName === "linux") {
+            linkHelperAliases(path.join(context.appOutDir, "resources"));
+        }
         if (context.electronPlatformName === "darwin") {
             const appBundlePath = path.resolve(context.appOutDir, `${pkg.productName}.app`);
+            linkHelperAliases(path.join(appBundlePath, "Contents", "Resources"));
             childProcess.execFileSync("xattr", ["-cr", appBundlePath], { stdio: "ignore" });
             deleteXattrRecursive("com.apple.FinderInfo", appBundlePath);
             deleteXattrRecursive("com.apple.ResourceFork", appBundlePath);

@@ -25,4 +25,21 @@ describe("TerminalStreamBoundaryTracker", () => {
         tracker.reset();
         expect(tracker.isSafe).toBe(true);
     });
+
+    it("skips ASCII runs only outside strings, C1 sequences and incomplete UTF-8", () => {
+        const tracker = new TerminalStreamBoundaryTracker();
+        const ascii = new TextEncoder().encode("logs\r\n".repeat(1024));
+        tracker.feed(ascii);
+        tracker.feed(Uint8Array.of(0xc2));
+        tracker.feed(Uint8Array.of(0x9d)); // continuation, not an OSC introducer
+        expect(tracker.isSafe).toBe(true);
+        tracker.feed(Uint8Array.of(0xe4, 0x1b, 0x50)); // ESC interrupts incomplete UTF-8
+        tracker.feed(ascii);
+        expect(tracker.state).toBe("string");
+        tracker.feed(Uint8Array.of(0x18, 0x9d)); // cancel DCS and start OSC
+        tracker.feed(ascii);
+        expect(tracker.state).toBe("osc");
+        tracker.feed(Uint8Array.of(7));
+        expect(tracker.isSafe).toBe(true);
+    });
 });

@@ -958,15 +958,14 @@ func setTermSizeInDB(blockId string, termSize waveobj.TermSize) error {
 	ctx, cancelFn := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancelFn()
 	ctx = waveobj.ContextWithUpdates(ctx)
-	bdata, err := wstore.DBMustGet[*waveobj.Block](ctx, blockId)
-	if err != nil {
-		return fmt.Errorf("error getting block data: %v", err)
-	}
-	if bdata.RuntimeOpts == nil {
-		bdata.RuntimeOpts = &waveobj.RuntimeOpts{}
-	}
-	bdata.RuntimeOpts.TermSize = termSize
-	err = wstore.DBUpdate(ctx, bdata)
+	// A resize can coincide with changes to metadata or the list of subblocks.
+	// Read and update in one transaction so a resize cannot overwrite them.
+	err := wstore.DBUpdateFn(ctx, blockId, func(block *waveobj.Block) {
+		if block.RuntimeOpts == nil {
+			block.RuntimeOpts = &waveobj.RuntimeOpts{}
+		}
+		block.RuntimeOpts.TermSize = termSize
+	})
 	if err != nil {
 		return fmt.Errorf("error updating block data: %v", err)
 	}

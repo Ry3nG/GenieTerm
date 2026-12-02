@@ -22,6 +22,7 @@ import {
     PanelGroup,
     PanelResizeHandle,
 } from "react-resizable-panels";
+import { WorkspaceActions } from "./workspace-actions";
 
 const MacOSTabBarSpacer = memo(() => {
     return (
@@ -91,7 +92,7 @@ const WorkspaceElem = memo(() => {
     return (
         <div className="flex flex-col w-full flex-grow overflow-hidden">
             {!hideTabBar && !(showLeftTabBar && isMacOS()) && (
-                <TabBar key={ws.oid} workspace={ws} noTabs={showLeftTabBar} />
+                <TabBar key={ws.oid} workspace={ws} noTabs={showLeftTabBar} Actions={tabId ? WorkspaceActions : null} />
             )}
             {(hideTabBar || showLeftTabBar) && isMacOS() && <MacOSTabBarSpacer />}
             <div ref={panelContainerRef} className="flex flex-row flex-grow overflow-hidden">
@@ -108,7 +109,12 @@ const WorkspaceElem = memo(() => {
                             className="overflow-hidden"
                         >
                             <div ref={vtabPanelWrapperRef} className="w-full h-full">
-                                {showLeftTabBar && <VTabBar workspace={ws} />}
+                                {showLeftTabBar && (
+                                    <VTabBar
+                                        workspace={ws}
+                                        actions={tabId && !hideTabBar ? <WorkspaceActions slots={1} /> : null}
+                                    />
+                                )}
                             </div>
                         </Panel>
                         <PanelResizeHandle className={outerHandleClass} />

@@ -1,6 +1,7 @@
 // Copyright 2026, Command Line Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { cacheCompletion } from "./completion-cache";
 import type { RunCompletionGenerator } from "./fig-static-provider";
 import { getPowerShellCommandMetadata } from "./powershell-provider";
 import type { CompletionItem, CompletionProvider } from "./types";
@@ -84,7 +85,7 @@ export function makeHelpFallbackCompletionProvider(
                     .then((res) => (res != null && res.supported ? parseHelpFlags(res.stdout) : []))
                     .catch(() => []);
                 entry = { ts: Date.now(), items: itemsPromise };
-                HelpCache.set(cacheKey, entry);
+                cacheCompletion(HelpCache, cacheKey, entry, HelpCacheTtlMs);
             }
             const raw = await entry.items;
             return raw

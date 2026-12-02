@@ -10,6 +10,23 @@ type UpgradeRelease = { version: string; items: FeatureItem[] };
 
 export const UpgradeReleases: UpgradeRelease[] = [
     {
+        version: "v1.7.4",
+        items: [
+            {
+                icon: "fa-terminal",
+                title: "Faster terminal output and lighter file previews",
+                description:
+                    "Large bursts of terminal output take less work to display. CSV previews use less memory, and idle terminals no longer wake up to check for changes.",
+            },
+            {
+                icon: "fa-layer-group",
+                title: "Shortcuts in the tab bar",
+                description:
+                    "Open SSH connections, Host, Files, Command History, the command palette and Settings from the top right. Look under More when space is tight.",
+            },
+        ],
+    },
+    {
         version: "v1.7.3",
         items: [
             {

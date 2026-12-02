@@ -29,6 +29,8 @@ type outputCoalescer struct {
 	flushFn  func(data []byte)
 }
 
+// flushFn must consume the bytes before returning, including the first
+// chunk, which comes straight from the PTY read buffer.
 func MakeOutputCoalescer(window time.Duration, maxBytes int, flushFn func(data []byte)) *outputCoalescer {
 	return &outputCoalescer{
 		window:   window,
@@ -64,6 +66,7 @@ func (c *outputCoalescer) Close() {
 	c.lock.Lock()
 	defer c.lock.Unlock()
 	c.flush_withlock()
+	c.pending = nil
 	c.closed = true
 }
 
@@ -79,6 +82,7 @@ func (c *outputCoalescer) onWindowEnd() {
 	c.lock.Lock()
 	defer c.lock.Unlock()
 	if c.closed || len(c.pending) == 0 {
+		c.pending = nil
 		c.inWindow = false
 		return
 	}
@@ -91,6 +95,8 @@ func (c *outputCoalescer) flush_withlock() {
 		return
 	}
 	data := c.pending
-	c.pending = nil
+	// Reuse the batch during a burst. The first quiet window releases
+	// it so idle terminals do not retain their largest output buffers.
+	c.pending = data[:0]
 	c.flushFn(data)
 }

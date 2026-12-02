@@ -739,7 +739,7 @@ func doWFSAppend(ctx context.Context, oref waveobj.ORef, fileName string, data [
 			ZoneId:    oref.OID,
 			FileName:  fileName,
 			FileOp:    wps.FileOp_Append,
-			Data64:    base64.StdEncoding.EncodeToString(data),
+			Data64:    wps.FileEventBytes(data),
 			Offset:    offset,
 			FileEpoch: fileEpoch,
 		},

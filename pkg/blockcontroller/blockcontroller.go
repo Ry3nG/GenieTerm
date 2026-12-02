@@ -5,7 +5,6 @@ package blockcontroller
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"log"
@@ -379,7 +378,7 @@ func HandleAppendBlockFile(blockId string, blockFile string, data []byte) error 
 			ZoneId:    blockId,
 			FileName:  blockFile,
 			FileOp:    wps.FileOp_Append,
-			Data64:    base64.StdEncoding.EncodeToString(data),
+			Data64:    wps.FileEventBytes(data),
 			Offset:    offset,
 			FileEpoch: fileEpoch,
 		},
@@ -416,6 +415,7 @@ func HandleTruncateBlockFile(blockId string) error {
 				ZoneId:    blockId,
 				FileName:  wavebase.BlockFile_Term,
 				FileOp:    wps.FileOp_Truncate,
+				Data64:    []byte{},
 				FileEpoch: fileEpoch,
 			},
 		})

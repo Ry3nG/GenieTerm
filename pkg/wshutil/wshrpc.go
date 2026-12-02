@@ -575,6 +575,9 @@ func (handler *RpcRequestHandler) SendCancel(ctx context.Context) error {
 }
 
 func (handler *RpcRequestHandler) ResponseDone() bool {
+	if handler.reqId == "" {
+		return true
+	}
 	if handler.cachedResp != nil {
 		return false
 	}
@@ -591,6 +594,9 @@ func (handler *RpcRequestHandler) ResponseDone() bool {
 }
 
 func (handler *RpcRequestHandler) NextResponse() (any, error) {
+	if handler.reqId == "" {
+		return nil, errors.New("request does not expect a response")
+	}
 	var resp *RpcMessage
 	if handler.cachedResp != nil {
 		resp = handler.cachedResp
@@ -796,9 +802,14 @@ func (w *WshRpc) SendComplexRequest(command string, data any, opts *wshrpc.RpcOp
 	}
 	barr, err := json.Marshal(req)
 	if err != nil {
+		handler.callContextCancelFn()
 		return nil, err
 	}
-	handler.respCh = w.registerRpc(handler, command, opts.Route, handler.reqId)
+	// One-way stream packets have no request ID. Registering them under the
+	// same empty key lets one packet's timeout or cancellation abort the next.
+	if handler.reqId != "" {
+		handler.respCh = w.registerRpc(handler, command, opts.Route, handler.reqId)
+	}
 	select {
 	case w.OutputCh <- barr:
 		return handler, nil

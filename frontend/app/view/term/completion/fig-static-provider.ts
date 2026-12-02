@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import FigCommandNames from "@withfig/autocomplete";
+import { cacheCompletion } from "./completion-cache";
 import type { CompletionContext, CompletionItem, CompletionProvider } from "./types";
 
 const FigBaseScore = 700;
@@ -311,7 +312,7 @@ async function figGeneratorItems(
         const [command, ...scriptArgs] = parts;
         // cache raw output per (conn, cwd, script) so generators don't re-run every keystroke;
         // the searchTerm filter below runs against the cached items.
-        const cacheKey = `${ctx.connId} ${ctx.cwd} ${parts.join(" ")}`;
+        const cacheKey = `${ctx.connId}\u0000${ctx.cwd}\u0000${parts.join(" ")}`;
         let entry = FigGenCache.get(cacheKey);
         if (entry == null || Date.now() - entry.ts > FigGenCacheTtlMs) {
             const itemsPromise = runGenerator({ command, args: scriptArgs, cwd: ctx.cwd, connId: ctx.connId })
@@ -323,7 +324,7 @@ async function figGeneratorItems(
                 })
                 .catch(() => []);
             entry = { ts: Date.now(), items: itemsPromise };
-            FigGenCache.set(cacheKey, entry);
+            cacheCompletion(FigGenCache, cacheKey, entry, FigGenCacheTtlMs);
         }
         collected.push(...(await entry.items));
     }

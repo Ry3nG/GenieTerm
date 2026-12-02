@@ -18,7 +18,7 @@ import { VTabBarEnv } from "./vtabbarenv";
 import { WorkspaceSwitcher } from "./workspaceswitcher";
 export type { VTabItem } from "./vtab";
 
-const MacOSHeader = memo(() => {
+const MacOSHeader = memo(({ actions }: { actions?: React.ReactNode }) => {
     const env = useWaveEnv<VTabBarEnv>();
     const isFullScreen = useAtomValue(env.atoms.isFullScreen);
     return (
@@ -41,6 +41,7 @@ const MacOSHeader = memo(() => {
                 <Tooltip content="Workspace Switcher" placement="bottom" hideOnClick divClassName="flex items-center">
                     <WorkspaceSwitcher />
                 </Tooltip>
+                {actions && <div className="ml-auto">{actions}</div>}
                 <UpdateStatusBanner />
             </div>
         </>
@@ -49,6 +50,7 @@ const MacOSHeader = memo(() => {
 MacOSHeader.displayName = "MacOSHeader";
 
 interface VTabBarProps {
+    actions?: React.ReactNode;
     workspace: Workspace;
     className?: string;
 }
@@ -153,7 +155,7 @@ function VTabWrapper({
     );
 }
 
-export function VTabBar({ workspace, className }: VTabBarProps) {
+export function VTabBar({ workspace, className, actions }: VTabBarProps) {
     const env = useWaveEnv<VTabBarEnv>();
     const activeTabId = useAtomValue(env.atoms.staticTabId);
     const reinitVersion = useAtomValue(env.atoms.reinitVersion);
@@ -299,7 +301,7 @@ export function VTabBar({ workspace, className }: VTabBarProps) {
             style={{ backdropFilter: "blur(20px)", background: "rgba(0, 0, 0, 0.35)" }}
             onContextMenu={handleTabBarContextMenu}
         >
-            {env.isMacOS() && <MacOSHeader />}
+            {env.isMacOS() && <MacOSHeader actions={actions} />}
             <div
                 ref={scrollContainerRef}
                 className="relative flex min-h-0 flex-col overflow-y-auto"

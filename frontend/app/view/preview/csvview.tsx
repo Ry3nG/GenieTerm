@@ -2,25 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useTableNav } from "@table-nav/react";
-import {
-    createColumnHelper,
-    flexRender,
-    getCoreRowModel,
-    getSortedRowModel,
-    useReactTable,
-} from "@tanstack/react-table";
+import { createColumnHelper, flexRender, getSortedRowModel, useReactTable } from "@tanstack/react-table";
 import clsx from "clsx";
-import Papa from "papaparse";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { csvRowModel, parseCSV, type CSVRow } from "./csvdata";
 
 import { useDimensionsWithExistingRef } from "@/app/hook/useDimensions";
 import "./csvview.scss";
-
-const MAX_DATA_SIZE = 10 * 1024 * 1024; // 10MB in bytes
-
-type CSVRow = {
-    [key: string]: string | number;
-};
 
 interface CSVViewProps {
     parentRef: React.RefObject<HTMLDivElement>;
@@ -29,78 +17,18 @@ interface CSVViewProps {
     readonly: boolean;
 }
 
-interface State {
-    content: string | null;
-    showReadonly: boolean;
-    tbodyHeight: number;
-}
-
-const columnHelper = createColumnHelper<any>();
+const columnHelper = createColumnHelper<CSVRow>();
 
 // TODO remove parentRef dependency -- use own height
-const CSVView = ({ parentRef, filename, content }: CSVViewProps) => {
-    const csvCacheRef = useRef(new Map<string, string>());
-    const rowRef = useRef<(HTMLTableRowElement | null)[]>([]);
+const CSVView = ({ parentRef, content }: CSVViewProps) => {
     const headerRef = useRef<HTMLTableRowElement | null>(null);
     const probeRef = useRef<HTMLTableRowElement | null>(null);
-    const tbodyRef = useRef<HTMLTableSectionElement | null>(null);
-
-    const [state, setState] = useState<State>({
-        content,
-        showReadonly: true,
-        tbodyHeight: 0,
-    });
-
-    const [tableLoaded, setTableLoaded] = useState(false);
-
+    const [tbodyHeight, setHeight] = useState(0);
     const { listeners } = useTableNav();
     const domRect = useDimensionsWithExistingRef(parentRef, 30);
     const parentHeight = domRect?.height ?? 0;
 
-    const cacheKey = `${filename}`;
-    csvCacheRef.current.set(cacheKey, content);
-
-    // Parse the CSV data
-    const parsedData = useMemo<CSVRow[]>(() => {
-        if (!state.content) return [];
-
-        // Trim the content and then check for headers based on the first row's content.
-        const trimmedContent = state.content.trim();
-        const firstRow = trimmedContent.split("\n")[0];
-
-        // This checks if the first row starts with a letter or a quote
-        const hasHeaders = !!firstRow.match(/^[a-zA-Z"]/);
-
-        const results = Papa.parse(trimmedContent, { header: hasHeaders });
-
-        // Check for non-header CSVs
-        if (!hasHeaders && Array.isArray(results.data) && Array.isArray(results.data[0])) {
-            const dataArray = results.data as string[][]; // Asserting the type
-            const headers = Array.from({ length: dataArray[0].length }, (_, i) => `Column ${i + 1}`);
-            results.data = dataArray.map((row) => {
-                const newRow: CSVRow = {};
-                row.forEach((value, index) => {
-                    newRow[headers[index]] = value;
-                });
-                return newRow;
-            });
-        }
-
-        return results.data.map((row) => {
-            return Object.fromEntries(
-                Object.entries(row as CSVRow).map(([key, value]) => {
-                    if (typeof value === "string") {
-                        const numberValue = parseFloat(value);
-                        if (!isNaN(numberValue) && String(numberValue) === value) {
-                            return [key, numberValue];
-                        }
-                    }
-                    return [key, value];
-                })
-            ) as CSVRow;
-        });
-    }, [state.content]);
-
+    const parsedData = useMemo(() => parseCSV(content), [content]);
     // Column Definitions
     const columns = useMemo(() => {
         if (parsedData.length === 0) {
@@ -110,12 +38,11 @@ const CSVView = ({ parentRef, filename, content }: CSVViewProps) => {
         return headers.map((header) =>
             columnHelper.accessor(header, {
                 header: () => header,
-                cell: (info) => info.renderValue(),
             })
         );
     }, [parsedData]);
 
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (probeRef.current && headerRef.current && parsedData.length && parentRef.current) {
             const rowHeight = probeRef.current.offsetHeight;
             const fullTBodyHeight = rowHeight * parsedData.length;
@@ -123,33 +50,36 @@ const CSVView = ({ parentRef, filename, content }: CSVViewProps) => {
             const maxHeightLessHeader = parentHeight - headerHeight;
             const tbodyHeight = Math.min(maxHeightLessHeader, fullTBodyHeight) - 3; // 3 for the borders
 
-            setState((prevState) => ({ ...prevState, tbodyHeight }));
+            setHeight(tbodyHeight);
         }
     }, [parentHeight, parsedData]);
-
-    // Makes sure rows are rendered before setting the renderer as loaded
-    useEffect(() => {
-        let tid: NodeJS.Timeout;
-
-        if (rowRef.current.length === parsedData.length) {
-            tid = setTimeout(() => {
-                setTableLoaded(true);
-            }, 50); // Delay a bit to make sure the rows are rendered
-        }
-
-        return () => clearTimeout(tid);
-    }, [rowRef, parsedData]);
 
     const table = useReactTable({
         manualPagination: true,
         data: parsedData,
         columns,
-        getCoreRowModel: getCoreRowModel(),
+        getCoreRowModel: csvRowModel,
         getSortedRowModel: getSortedRowModel(),
     });
 
+    const rows = table.getRowModel().rows;
+    const visible = table.getVisibleLeafColumns();
+    const body = useMemo(
+        () =>
+            rows.map((row, index) => (
+                <tr key={row.id} id={row.id} tabIndex={index}>
+                    {visible.map(({ id }) => (
+                        <td className="ellipsis" key={id} id={row.id + "_" + id} tabIndex={index}>
+                            {row.getValue<CSVRow[string]>(id)}
+                        </td>
+                    ))}
+                </tr>
+            )),
+        [rows, visible]
+    );
+
     return (
-        <div className={clsx("csv-view ellipsis", { show: tableLoaded })} style={{ height: "auto" }}>
+        <div className={clsx("csv-view ellipsis", { show: parentHeight > 0 })} style={{ height: "auto" }}>
             <table className="probe">
                 <tbody>
                     <tr ref={probeRef}>
@@ -191,24 +121,7 @@ const CSVView = ({ parentRef, filename, content }: CSVViewProps) => {
                         </tr>
                     ))}
                 </thead>
-                <tbody style={{ height: `${state.tbodyHeight}px` }} ref={tbodyRef}>
-                    {table.getRowModel().rows.map((row, index) => (
-                        <tr
-                            key={row.id}
-                            ref={(el) => {
-                                rowRef.current[index] = el;
-                            }}
-                            id={row.id}
-                            tabIndex={index}
-                        >
-                            {row.getVisibleCells().map((cell) => (
-                                <td className="ellipsis" key={cell.id} id={cell.id} tabIndex={index}>
-                                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                                </td>
-                            ))}
-                        </tr>
-                    ))}
-                </tbody>
+                <tbody style={{ height: tbodyHeight }}>{body}</tbody>
             </table>
         </div>
     );

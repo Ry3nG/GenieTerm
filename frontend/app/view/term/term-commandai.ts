@@ -14,6 +14,7 @@ import {
     makeCommandAiTarget,
     makePreviousTurns,
     makeProposalViews,
+    MaxOutputLines,
     type CommandAiApplyAction,
     type CommandAiExchange,
     type CommandAiSheetState,
@@ -105,7 +106,7 @@ export class TermCommandAiModel {
             block != null && task !== "compose"
                 ? makeCommandAiTarget(
                       block,
-                      termWrap?.terminal != null ? getBlockOutputText(block, termWrap.terminal) : ""
+                      termWrap?.terminal != null ? getBlockOutputText(block, termWrap.terminal, MaxOutputLines) : ""
                   )
                 : undefined;
         const selection = options.selection?.trim().slice(0, MaxSelectionChars) || undefined;

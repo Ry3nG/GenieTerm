@@ -27,6 +27,29 @@ function isSshConnName(connName: string): boolean {
     return !isLocalConnName(connName) && !isWslConnName(connName);
 }
 
+// Electron supports the native codecs. Keep base64-js for older runtimes and
+// its handling of noncanonical input (including the URL-safe alphabet).
+const nativeBase64 = Uint8Array as typeof Uint8Array & {
+    fromBase64?(input: string, options: { lastChunkHandling: "strict" }): Uint8Array<ArrayBuffer>;
+};
+const strictBase64 = { lastChunkHandling: "strict" } as const;
+
+function decodeBase64(b64: string, stripWhitespace: boolean): Uint8Array {
+    if (nativeBase64.fromBase64) {
+        try {
+            const bytes = nativeBase64.fromBase64(b64, strictBase64);
+            // Strict decoding still ignores ASCII whitespace. The string helper
+            // historically passed that input verbatim to base64-js.
+            if (stripWhitespace || Math.ceil(bytes.length / 3) * 4 === b64.length) {
+                return bytes;
+            }
+        } catch {
+            // Let the original decoder decide which unusual inputs to accept.
+        }
+    }
+    return base64.toByteArray(stripWhitespace ? b64.replace(/\s+/g, "") : b64);
+}
+
 function base64ToString(b64: string): string {
     if (b64 == null) {
         return null;
@@ -34,22 +57,22 @@ function base64ToString(b64: string): string {
     if (b64 == "") {
         return "";
     }
-    const stringBytes = base64.toByteArray(b64);
+    const stringBytes = decodeBase64(b64, false);
     return new TextDecoder().decode(stringBytes);
 }
 
 function stringToBase64(input: string): string {
     const stringBytes = new TextEncoder().encode(input);
-    return base64.fromByteArray(stringBytes);
+    return arrayToBase64(stringBytes);
 }
 
 function arrayToBase64(input: Uint8Array): string {
-    return base64.fromByteArray(input);
+    const bytes = input as Uint8Array & { toBase64?(): string };
+    return bytes.toBase64 ? bytes.toBase64() : base64.fromByteArray(input);
 }
 
 function base64ToArray(b64: string): Uint8Array<ArrayBufferLike> {
-    const cleanB64 = b64.replace(/\s+/g, "");
-    return base64.toByteArray(cleanB64);
+    return decodeBase64(b64, true);
 }
 
 function boundNumber(num: number, min: number, max: number): number {

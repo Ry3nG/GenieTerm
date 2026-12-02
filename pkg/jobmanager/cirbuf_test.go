@@ -74,3 +74,80 @@ func TestCirBufAgainstSlice(t *testing.T) {
 		}
 	}
 }
+
+func TestCirBufWrapGrowAndReconnect(t *testing.T) {
+	cb := MakeCirBuf(CirBufSize, true)
+	initial := len(cb.buf)
+	if initial != MaxPacketSize {
+		t.Fatalf("new session allocated %d bytes", initial)
+	}
+	// Grow from a wrapped buffer containing two nonempty fragments.
+	prefix := bytes.Repeat([]byte("x"), initial)
+	cb.WriteAvailable(prefix)
+	if err := cb.Consume(initial - 7); err != nil {
+		t.Fatal(err)
+	}
+	cb.WriteAvailable([]byte("wrapped"))
+	body := bytes.Repeat([]byte("y"), initial)
+	if n, wait := cb.WriteAvailable(body); n != len(body) || wait != nil {
+		t.Fatal("allocation constrained the connected window")
+	}
+	want := append([]byte("xxxxxxxwrapped"), body...)
+	got := make([]byte, len(want))
+	if n := cb.PeekData(got); n != len(got) || !bytes.Equal(got, want) || cb.HeadPos() != int64(initial-7) {
+		t.Fatal("growth lost or reordered unacknowledged bytes")
+	}
+	// Wrap again and reduce the window before the physical ring has grown to
+	// its full size. Async truncation must wrap at the current capacity.
+	if err := cb.Consume(initial); err != nil {
+		t.Fatal(err)
+	}
+	cb.WriteAvailable(body)
+	cb.SetEffectiveWindow(false, 11)
+	if n := cb.PeekData(got); n != 11 || !bytes.Equal(got[:n], body[:11]) {
+		t.Fatal("lost tail when reducing the window")
+	}
+	// An oversized offline write must retain the entire 2 MiB suffix.
+	cb.SetEffectiveWindow(false, CirBufSize)
+	burst := make([]byte, CirBufSize+17)
+	rand.New(rand.NewSource(123)).Read(burst)
+	cb.WriteAvailable(burst)
+	cb.SetEffectiveWindow(true, 1)
+	total := 3*initial + len("wrapped") + len(burst)
+	if cb.TotalSize() != int64(total) || cb.HeadPos() != int64(total-CirBufSize) {
+		t.Fatal("unexpected replay range")
+	}
+	got = make([]byte, CirBufSize)
+	if n := cb.PeekData(got); n != CirBufSize || !bytes.Equal(got, burst[17:]) {
+		t.Fatal("lost data after reconnect")
+	}
+}
+
+// Model an interactive SSH session sending 2 MiB over many small bursts,
+// each consumed after the receiver acknowledges it.
+func BenchmarkInteractiveJobRing(b *testing.B) {
+	chunk := make([]byte, 4096)
+	for _, name := range []string{"FixedSize", "GrowOnDemand"} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			var size int
+			for b.Loop() {
+				var cb *CirBuf
+				if name == "FixedSize" {
+					cb = &CirBuf{buf: make([]byte, CirBufSize), maxSize: CirBufSize, syncMode: true,
+						waiterChan: make(chan chan struct{}, 1), windowSize: CirBufSize}
+				} else {
+					cb = MakeCirBuf(CirBufSize, true)
+				}
+				for range CirBufSize / len(chunk) {
+					cb.WriteAvailable(chunk)
+					if err := cb.Consume(len(chunk)); err != nil {
+						b.Fatal(err)
+					}
+				}
+				size = len(cb.buf)
+			}
+			b.ReportMetric(float64(size), "ring-B/session")
+		})
+	}
+}

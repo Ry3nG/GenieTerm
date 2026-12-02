@@ -665,7 +665,7 @@ function toggleWidgetsBar() {
     fireAndForget(() => RpcApi.SetMetaCommand(TabRpcClient, { oref, meta: { "layout:widgetsvisible": !current } }));
 }
 
-function getAppCommands(): CommandPaletteCommand[] {
+export function getAppCommands(): CommandPaletteCommand[] {
     return [
         makePaletteCommand("app:new-window", "New Window", () => getApi().openNewWindow(), "Shift:Cmd:n"),
         makePaletteCommand("app:toggle-devtools", "Toggle DevTools", () => getApi().toggleDevTools(), "Alt:Cmd:i"),
@@ -718,7 +718,7 @@ function openOnFocusedConnection(meta: MetaType) {
     fireAndForget(() => createBlock(makeWidgetBlockDef({ meta }, focusedMeta)));
 }
 
-function getNewBlockCommands(): CommandPaletteCommand[] {
+export function getNewBlockCommands(): CommandPaletteCommand[] {
     return [
         makePaletteCommand("block:new-terminal", "New Terminal", () =>
             fireAndForget(() => createBlock({ meta: { view: "term", controller: "shell" } }))

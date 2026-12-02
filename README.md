@@ -16,7 +16,7 @@
 
 <p align="center"><a href="https://ry3ng.github.io/GenieTerm/"><strong>▶ Watch the product film · 1:43</strong></a></p>
 
-Terminal, remote files, host tools and your own AI, in one workspace.
+Terminal, remote files, host tools and your own AI, in one workspace. Use the shortcuts in the tab bar to change SSH connections, open Files or Host, or find an earlier command. Fix and Explain stay in the terminal where you ran the command.
 
 | In your workspace | What it does                                                                          |
 | ----------------- | ------------------------------------------------------------------------------------- |

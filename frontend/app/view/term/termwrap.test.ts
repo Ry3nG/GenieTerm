@@ -15,6 +15,7 @@ import { emptyPromptInputBuffer } from "./completion/input-mirror";
 import type { TermInputBuffer } from "./completion/types";
 import { handleOsc16162Command, type ShellIntegrationStatus } from "./osc-handlers";
 import { LocalUrlScanner } from "./term-forward";
+import { TerminalStreamBoundaryTracker } from "./terminal-stream-boundary";
 import { TermWrap } from "./termwrap";
 
 vi.mock("@xterm/addon-search", () => ({
@@ -38,7 +39,7 @@ vi.mock("@/store/global", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/store/global")>();
     const { atom } = await import("jotai");
     const nullAtom = atom(null);
-    return { ...actual, getSettingsKeyAtom: () => nullAtom, getBlockMetaKeyAtom: () => nullAtom };
+    return { ...actual, getSettingsKeyAtom: () => nullAtom, getBlockMetaKeyAtom: () => nullAtom, isDev: () => false };
 });
 
 type FakeMarker = TermTypes.IMarker & { fireDispose: () => void };
@@ -108,6 +109,8 @@ function makeTermWrap(status: ShellIntegrationStatus | null = "ready") {
         fileEpoch: 0,
         termFileEpoch: 0,
         ptyOffset: 0,
+        dataBytesProcessed: 0,
+        streamBoundary: new TerminalStreamBoundaryTracker(),
         cmdBlocks: [],
         localUrlScanner: new LocalUrlScanner(),
         promptMarkers: [],
@@ -757,6 +760,61 @@ describe("TermWrap command notification delivery", () => {
 });
 
 describe("TermWrap live append coalescing", () => {
+    it("writes owned bytes without copying or replaying overlap", async () => {
+        const { termWrap, terminal } = makeTermWrap();
+        terminal.write.mockImplementation((_data, parsed) => parsed());
+        const first = Uint8Array.of(1, 2);
+        const next = Uint8Array.of(2, 3, 4);
+        await termWrap.applyFileAppend(first, 0, 0);
+        await termWrap.applyFileAppend(next, 1, 0);
+        expect(terminal.write.mock.calls[0][0]).toBe(first);
+        expect(terminal.write.mock.calls[1][0]).toEqual(Uint8Array.of(3, 4));
+        expect(terminal.write.mock.calls[1][0].buffer).toBe(next.buffer);
+        expect(termWrap.ptyOffset).toBe(4);
+        expect(termWrap.dataBytesProcessed).toBe(4);
+    });
+
+    it("checkpoints only after eligible writes, without polling clean or unsafe terminals", async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal("window", { setTimeout, requestIdleCallback: (cb: () => void) => setTimeout(cb, 5) });
+        try {
+            const { termWrap, terminal } = makeTermWrap();
+            terminal.write.mockImplementation((_data, parsed) => parsed());
+            const save = vi.spyOn(termWrap, "processAndCacheData").mockImplementation(() => {
+                termWrap.cmdBlocksCacheDirty = false;
+                termWrap.dataBytesProcessed = 0;
+            });
+            const write = (byte: number) => termWrap.applyFileAppend(Uint8Array.of(byte), termWrap.ptyOffset, 0);
+            termWrap.runProcessIdleTimeout();
+            await write(1);
+            expect(vi.getTimerCount()).toBe(0);
+
+            termWrap.dataBytesProcessed = 100 * 1024 - 1;
+            await write(0xc2);
+            expect(vi.getTimerCount()).toBe(0);
+            await write(0x80);
+            await write(2);
+            vi.advanceTimersByTime(5000);
+            await write(3); // idle callback pending
+            expect(vi.getTimerCount()).toBe(1);
+            vi.advanceTimersByTime(60000);
+            expect(save).toHaveBeenCalledTimes(1);
+            expect(vi.getTimerCount()).toBe(0);
+
+            termWrap.cmdBlocksCacheDirty = true;
+            terminal.buffer.active.type = "alternate";
+            await write(4);
+            expect(vi.getTimerCount()).toBe(0);
+            terminal.buffer.active.type = "normal";
+            await write(5);
+            vi.advanceTimersByTime(5005);
+            expect(save).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+        }
+    });
+
     it("merges appends that arrive while a write is in flight into one write", async () => {
         const { termWrap } = makeTermWrap();
         const writes: { data: number[]; offset: number }[] = [];

@@ -75,6 +75,31 @@ describe("cmdblocks", () => {
         ).toBe("hello\nworld");
     });
 
+    it("extracts the exact logical tail for AI without decoding unrelated scrollback", () => {
+        const values = [...Array(20000).fill("old"), "start ", "中文", "", "last", "   ", ""];
+        let decoded = 0;
+        const terminal = {
+            buffer: {
+                active: buffer({
+                    length: values.length,
+                    getLine: (i) =>
+                        ({
+                            isWrapped: i === 20001 || i === 20004,
+                            translateToString(trim: boolean) {
+                                decoded++;
+                                return trim ? values[i].trimEnd() : values[i];
+                            },
+                        }) as TermTypes.IBufferLine,
+                }),
+            },
+        } as unknown as TermTypes.Terminal;
+        const command = block({ endMarker: marker(values.length) });
+        const tail = getBlockOutputText(command, terminal, 3);
+        expect(tail).toBe("start 中文\n\nlast");
+        expect(decoded).toBeLessThan(10);
+        expect(tail).toBe(getBlockOutputText(command, terminal).split("\n").slice(-3).join("\n"));
+    });
+
     it("restores only a command index paired with the same terminal checkpoint", () => {
         const snapshot = makeCmdBlockIndexSnapshot(
             [block({ id: 3, startMarker: marker(2), endMarker: marker(5) }), block({ id: 4, startMarker: marker(-1) })],

@@ -4,6 +4,7 @@
 import { Tooltip } from "@/app/element/tooltip";
 import { TabRpcClient } from "@/app/store/wshrpcutil";
 import { useWaveEnv } from "@/app/waveenv/waveenv";
+import { ActionSlotWidth, workspaceActionSlots } from "@/app/workspace/workspace-action-layout";
 import { deleteLayoutModelForTab } from "@/layout/lib/layoutModelHooks";
 import { isMacOSTahoeOrLater } from "@/util/platformutil";
 import { fireAndForget } from "@/util/util";
@@ -42,6 +43,7 @@ const OSOptions = {
 interface TabBarProps {
     workspace: Workspace;
     noTabs?: boolean;
+    Actions?: React.ComponentType<{ slots: number }>;
 }
 
 function strArrayIsEqual(a: string[], b: string[]) {
@@ -63,7 +65,7 @@ function strArrayIsEqual(a: string[], b: string[]) {
     return true;
 }
 
-const TabBar = memo(({ workspace, noTabs }: TabBarProps) => {
+const TabBar = memo(({ workspace, noTabs, Actions }: TabBarProps) => {
     const env = useWaveEnv<TabBarEnv>();
     const [tabIds, setTabIds] = useState<string[]>([]);
     const [dragStartPositions, setDragStartPositions] = useState<number[]>([]);
@@ -89,6 +91,8 @@ const TabBar = memo(({ workspace, noTabs }: TabBarProps) => {
     });
     const osInstanceRef = useRef<OverlayScrollbars>(null);
     const draggerLeftRef = useRef<HTMLDivElement>(null);
+    const [actionSlots, setActionSlots] = useState(1);
+    const actionsRef = useRef<HTMLDivElement>(null);
     const rightContainerRef = useRef<HTMLDivElement>(null);
     const workspaceSwitcherRef = useRef<HTMLDivElement>(null);
     const appMenuButtonRef = useRef<HTMLDivElement>(null);
@@ -158,12 +162,17 @@ const TabBar = memo(({ workspace, noTabs }: TabBarProps) => {
         const workspaceSwitcherWidth = workspaceSwitcherRef.current?.getBoundingClientRect().width ?? 0;
         const nonTabElementsWidth =
             windowDragLeftWidth + rightContainerWidth + addBtnWidth + appMenuButtonWidth + workspaceSwitcherWidth;
-        const spaceForTabs = tabbarWrapperWidth - nonTabElementsWidth;
-
-        const numberOfTabs = tabIds.length;
+        let spaceForTabs = tabbarWrapperWidth - nonTabElementsWidth;
+        const numberOfTabs = noTabs ? 0 : tabIds.length;
+        if (actionsRef.current) {
+            spaceForTabs += actionsRef.current.getBoundingClientRect().width;
+            const slots = workspaceActionSlots(spaceForTabs - numberOfTabs * TabMinWidth);
+            setActionSlots(slots);
+            spaceForTabs -= slots * ActionSlotWidth;
+        }
 
         // Compute the ideal width per tab by dividing the available space by the number of tabs
-        let idealTabWidth = spaceForTabs / numberOfTabs;
+        let idealTabWidth = numberOfTabs ? spaceForTabs / numberOfTabs : TabDefaultWidth;
 
         // Apply min/max constraints
         idealTabWidth = Math.max(TabMinWidth, Math.min(idealTabWidth, TabDefaultWidth));
@@ -213,7 +222,7 @@ const TabBar = memo(({ workspace, noTabs }: TabBarProps) => {
     const handleResizeTabs = useCallback(() => {
         setSizeAndPosition();
         saveTabsPositionDebounced();
-    }, [tabIds, newTabId, isFullScreen]);
+    }, [tabIds, newTabId, isFullScreen, noTabs]);
 
     // update layout on reinit version
     const reinitVersion = useAtomValue(env.atoms.reinitVersion);
@@ -235,14 +244,25 @@ const TabBar = memo(({ workspace, noTabs }: TabBarProps) => {
     useEffect(() => {
         // Check if all tabs are loaded
         const allLoaded = tabIds.length > 0 && tabIds.every((id) => tabsLoaded[id]);
-        if (allLoaded) {
+        if (allLoaded || noTabs) {
             setSizeAndPosition(false);
             saveTabsPosition();
             if (!prevAllLoadedRef.current) {
                 prevAllLoadedRef.current = true;
             }
         }
-    }, [tabIds, tabsLoaded, newTabId, saveTabsPosition, appUpdateStatus, zoomFactor, showMenuBar]);
+    }, [
+        tabIds,
+        tabsLoaded,
+        newTabId,
+        saveTabsPosition,
+        appUpdateStatus,
+        zoomFactor,
+        showMenuBar,
+        noTabs,
+        Actions,
+        isFullScreen,
+    ]);
 
     const getDragDirection = (currentX: number) => {
         let dragDirection: string;
@@ -612,8 +632,13 @@ const TabBar = memo(({ workspace, noTabs }: TabBarProps) => {
                 <i className="fa fa-solid fa-plus" />
             </button>
             <div className="flex-1" />
-            <div ref={rightContainerRef} className="flex flex-row gap-1 items-end">
+            <div ref={rightContainerRef} className="flex shrink-0 flex-row gap-1 items-end">
                 <UpdateStatusBanner />
+                {Actions && (
+                    <div ref={actionsRef} className="shrink-0 mb-0.5">
+                        <Actions slots={actionSlots} />
+                    </div>
+                )}
                 <div
                     className="h-full shrink-0 z-window-drag"
                     style={{ width: windowDragRightWidth, WebkitAppRegion: "drag" } as any}

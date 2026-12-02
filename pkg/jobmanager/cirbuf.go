@@ -12,6 +12,7 @@ type CirBuf struct {
 	lock       sync.Mutex
 	waiterChan chan chan struct{}
 	buf        []byte
+	maxSize    int
 	readPos    int
 	writePos   int
 	count      int
@@ -22,7 +23,8 @@ type CirBuf struct {
 
 func MakeCirBuf(maxSize int, initSyncMode bool) *CirBuf {
 	cb := &CirBuf{
-		buf:        make([]byte, maxSize),
+		buf:        make([]byte, min(maxSize, MaxPacketSize)),
+		maxSize:    maxSize,
 		syncMode:   initSyncMode,
 		waiterChan: make(chan chan struct{}, 1),
 		windowSize: maxSize,
@@ -38,10 +40,7 @@ func (cb *CirBuf) SetEffectiveWindow(syncMode bool, windowSize int) {
 	cb.lock.Lock()
 	defer cb.lock.Unlock()
 
-	maxSize := len(cb.buf)
-	if windowSize > maxSize {
-		windowSize = maxSize
-	}
+	windowSize = min(windowSize, cb.maxSize)
 
 	oldSyncMode := cb.syncMode
 	oldWindowSize := cb.windowSize
@@ -51,7 +50,7 @@ func (cb *CirBuf) SetEffectiveWindow(syncMode bool, windowSize int) {
 	// In async mode, enforce window size by truncating buffer if needed
 	if !syncMode && cb.count > windowSize {
 		excess := cb.count - windowSize
-		cb.readPos = (cb.readPos + excess) % maxSize
+		cb.readPos = (cb.readPos + excess) % len(cb.buf)
 		cb.count = windowSize
 	}
 
@@ -60,6 +59,19 @@ func (cb *CirBuf) SetEffectiveWindow(syncMode bool, windowSize int) {
 	if oldSyncMode && (windowSize > oldWindowSize || !syncMode) {
 		cb.tryWakeWriter()
 	}
+}
+
+// Grow only when unacknowledged or offline output needs the space. The
+// logical window and sequence numbers are independent of the allocation.
+// Called with the lock held, preserving data even when the old ring wrapped.
+func (cb *CirBuf) grow(needed int) {
+	size := min(cb.maxSize, max(2*len(cb.buf), needed))
+	buf := make([]byte, size)
+	n := copy(buf[:cb.count], cb.buf[cb.readPos:])
+	copy(buf[n:cb.count], cb.buf)
+	cb.buf = buf
+	cb.readPos = 0
+	cb.writePos = cb.count
 }
 
 // WriteAvailable attempts to write as much data as possible without blocking.
@@ -74,7 +86,6 @@ func (cb *CirBuf) WriteAvailable(data []byte) (int, <-chan struct{}) {
 		return 0, nil
 	}
 
-	size := len(cb.buf)
 	written := len(data)
 	if cb.syncMode {
 		written = min(written, max(0, cb.windowSize-cb.count))
@@ -86,13 +97,18 @@ func (cb *CirBuf) WriteAvailable(data []byte) (int, <-chan struct{}) {
 			return 0, spaceAvailable
 		}
 	}
+	count := min(cb.count+written, cb.windowSize)
+	if count > len(cb.buf) {
+		cb.grow(count)
+	}
+	size := len(cb.buf)
 	kept := min(written, cb.windowSize)
 	start := (cb.writePos + written - kept) % size
 	tail := data[written-kept : written]
 	n := copy(cb.buf[start:], tail)
 	copy(cb.buf, tail[n:])
 	cb.writePos = (cb.writePos + written) % size
-	cb.count = min(cb.count+written, cb.windowSize)
+	cb.count = count
 	cb.readPos = (cb.writePos - cb.count + size) % size
 	cb.totalSize += int64(written)
 	return written, nil

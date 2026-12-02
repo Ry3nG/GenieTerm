@@ -192,15 +192,36 @@ export function findCmdBlockAtLine(blocks: CmdBlock[], line: number, buffer: Ter
 }
 
 // Output text for a block, excluding the prompt/command line itself.
-export function getBlockOutputText(block: CmdBlock, terminal: TermTypes.Terminal): string {
+export function getBlockOutputText(block: CmdBlock, terminal: TermTypes.Terminal, tailLines?: number): string {
     const buffer = terminal.buffer.active;
     const [start, end] = blockBufferRange(block, buffer);
-    const outputStart = block.outputMarker?.line >= 0 ? block.outputMarker.line : start + 1;
+    let outputStart = block.outputMarker?.line >= 0 ? block.outputMarker.line : start + 1;
     if (start < 0 || end <= outputStart) {
         return "";
     }
-    const lines = bufferLinesToText(buffer, outputStart, end);
-    return lines.join("\n").replace(/\s+$/, "");
+    let outputEnd = Math.min(end, buffer.length);
+    if (tailLines > 0) {
+        // Find the same tail as trimming and splitting the entire output. A
+        // wrapped row belongs to the preceding line, even across the cutoff.
+        while (
+            outputEnd > outputStart &&
+            !buffer
+                .getLine(outputEnd - 1)
+                ?.translateToString(true)
+                .trimEnd()
+        ) {
+            outputEnd--;
+        }
+        let remaining = tailLines;
+        for (let i = outputEnd - 1; i > outputStart; i--) {
+            const row = buffer.getLine(i);
+            if (row && !row.isWrapped && --remaining === 0) {
+                outputStart = i;
+                break;
+            }
+        }
+    }
+    return bufferLinesToText(buffer, outputStart, outputEnd).join("\n").trimEnd();
 }
 
 export type CmdBlockDecorationSpec = {

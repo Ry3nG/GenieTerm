@@ -113,7 +113,7 @@ export type CommandAiProblem = {
 };
 
 const MaxRecentCommands = 8;
-const MaxOutputLines = 120;
+export const MaxOutputLines = 120;
 const MaxProposals = 3;
 
 export function isCommandComposerEnabled(settings: Record<string, any>): boolean {
@@ -214,7 +214,7 @@ export function buildCommandAiContext(input: CommandAiContextInput): CommandAiCo
 }
 
 export function tailLines(text: string, maxLines = MaxOutputLines): { text: string; lines: number } {
-    const lines = (text ?? "").replace(/\s+$/, "").split("\n");
+    const lines = (text ?? "").trimEnd().split("\n");
     if (lines.length === 1 && lines[0] === "") {
         return { text: "", lines: 0 };
     }

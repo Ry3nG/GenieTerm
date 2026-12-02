@@ -3,8 +3,8 @@
 
 import { RpcApi } from "@/app/store/wshclientapi";
 import { TabRpcClient } from "@/app/store/wshrpcutil";
+import { arrayToBase64 } from "@/util/util";
 import * as TermTypes from "@xterm/xterm";
-import base64 from "base64-js";
 import { colord } from "colord";
 
 export const DefaultTermTheme = "default-dark";
@@ -123,7 +123,7 @@ export async function createTempFileFromBlob(blob: Blob): Promise<string> {
         reader.readAsArrayBuffer(blob);
     });
 
-    const base64Data = base64.fromByteArray(new Uint8Array(arrayBuffer));
+    const base64Data = arrayToBase64(new Uint8Array(arrayBuffer));
 
     // Write image to temp file and get path
     const tempPath = await RpcApi.WriteTempFileCommand(TabRpcClient, {

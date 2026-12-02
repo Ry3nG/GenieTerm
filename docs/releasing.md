@@ -75,7 +75,7 @@ Check the published files themselves:
 
 - Confirm `latest-mac.yml`, both Linux manifests and Windows `latest.yml` on `releases/latest/download/` report the new version. Windows `beta.yml` and `alpha.yml` must point to the same stable installer.
 - Download the macOS zip and match its SHA-512 to `latest-mac.yml`. Run `node scripts/verify-installed-app.mjs --window-smoke --upgrade-smoke <path/to/GenieTerm.app>`.
-- Run the Linux AppImage once from a fresh profile.
+- Check the **Launch public Linux download** job. It downloads the published x64 AppImage, compares it with the verified build's SHA-256 and opens it under Xvfb in a fresh profile. If this job fails after publication, retry this job alone.
 
 For a stable release, update the version and download links in `site/index.html` only after its assets are public. Match every link to an uploaded asset, deploy the Site workflow and verify the live website. A site-only sync can use a `[skip ci]` commit followed by `gh workflow run site.yml --ref main`, avoiding another full application CI run. Do not use this shortcut for application changes, or point stable downloads at a prerelease.
 

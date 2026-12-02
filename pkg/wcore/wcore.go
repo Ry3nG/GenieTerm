@@ -111,6 +111,10 @@ func SendWaveObjUpdate(oref waveobj.ORef) {
 		log.Printf("error getting object for update event: %v", err)
 		return
 	}
+	// A concurrent tab close can delete the block after the job detaches.
+	if waveObj == nil {
+		return
+	}
 	wps.Broker.Publish(wps.WaveEvent{
 		Event:  wps.Event_WaveObjUpdate,
 		Scopes: []string{oref.String()},

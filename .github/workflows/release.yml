@@ -409,6 +409,8 @@ jobs:
 
     publish:
         name: Verify and publish GitHub Release
+        outputs:
+            imageSha: ${{ steps.verify.outputs.imageSha }}
         needs: [preflight, build-macos, build-linux, linux-deb-ubuntu-2404, build-windows]
         # Every release must contain verified packages for all supported platforms.
         if: >-
@@ -450,9 +452,12 @@ jobs:
             # Checks the exact asset set for every platform and every update manifest's
             # version, size, and sha512 against the payloads.
             - name: Verify release assets
+              id: verify
               run: |
                   set -euo pipefail
                   node scripts/verify-release-assets.mjs release-artifacts --windows
+                  DIGEST=$(sha256sum release-artifacts/genieterm-linux-x64/*.AppImage | cut -d ' ' -f 1)
+                  echo "imageSha=$DIGEST" >> "$GITHUB_OUTPUT"
 
             - name: Create or verify release tag
               if: needs.preflight.outputs.createTag == 'true'
@@ -507,3 +512,37 @@ jobs:
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                   TAG_NAME: ${{ needs.preflight.outputs.tag }}
+
+    public-linux:
+        name: Launch public Linux download
+        needs: [preflight, publish]
+        if: needs.preflight.outputs.publish == 'true'
+        runs-on: ubuntu-22.04
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  persist-credentials: false
+
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+              with:
+                  node-version: ${{ env.NODE_VERSION }}
+                  cache: npm
+
+            - name: Install verifier dependencies
+              run: |
+                  git config --global url.https://github.com/.insteadof ssh://git@github.com/
+                  git config --global --add url.https://github.com/.insteadof git@github.com:
+                  npm ci --ignore-scripts --no-audit --no-fund
+
+            - name: Check public bytes and launch with a fresh profile
+              env:
+                  TAG: ${{ needs.preflight.outputs.tag }}
+                  DIGEST: ${{ needs.publish.outputs.imageSha }}
+              run: |
+                  set -euo pipefail
+                  FILE="GenieTerm-linux-x64-${TAG#v}.AppImage"
+                  curl -fsSL --retry 6 --retry-all-errors "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${FILE}" -o "$FILE"
+                  echo "$DIGEST  $FILE" | sha256sum --check
+                  chmod +x "$FILE"
+                  xvfb-run -a node scripts/verify-installed-app.mjs --window-smoke --linux-appimage "$FILE"

@@ -307,48 +307,16 @@ type MarkdownProps = {
     readableWidth?: boolean;
 };
 
-const Markdown = ({
-    text,
-    textAtom,
-    showTocAtom,
-    style,
-    className,
-    contentClassName,
-    resolveOpts,
-    fontSizeOverride,
-    fixedFontSizeOverride,
-    scrollable = true,
-    rehype = true,
-    readableWidth = false,
-    onClickExecute,
-}: MarkdownProps) => {
-    const textAtomValue = useAtomValueSafe<string>(textAtom);
-    const tocRef = useRef<TocItem[]>([]);
-    const showToc = useAtomValueSafe(showTocAtom) ?? false;
-    const contentsOsRef = useRef<OverlayScrollbarsComponentRef>(null);
-    const [focusedHeading, setFocusedHeading] = useState<string>(null);
-
-    // Ensure uniqueness of ids between MD preview instances.
-    const [idPrefix] = useState<string>(crypto.randomUUID());
-
-    text = textAtomValue ?? text ?? "";
-    const transformedOutput = transformBlocks(text);
-    const transformedText = transformedOutput.content;
-    const contentBlocksMap = transformedOutput.blocks;
-
-    useEffect(() => {
-        if (focusedHeading && contentsOsRef.current && contentsOsRef.current.osInstance()) {
-            const { viewport } = contentsOsRef.current.osInstance().elements();
-            const heading = document.getElementById(idPrefix + focusedHeading.slice(1));
-            if (heading) {
-                const headingBoundingRect = heading.getBoundingClientRect();
-                const viewportBoundingRect = viewport.getBoundingClientRect();
-                const headingTop = headingBoundingRect.top - viewportBoundingRect.top;
-                viewport.scrollBy({ top: headingTop });
-            }
-        }
-    }, [focusedHeading]);
-
+// Keep the rendered tree and component identities stable while navigating
+// headings or resizing the preview. In particular, don't remount diagrams.
+function renderDocument(
+    source: string,
+    { resolveOpts, onClickExecute, rehype }: MarkdownProps,
+    idPrefix: string,
+    headings: TocItem[],
+    setFocusedHeading: (href: string) => void
+) {
+    const { content: transformedText, blocks: contentBlocksMap } = transformBlocks(source);
     const markdownComponents: Partial<Components> = {
         a: (props: React.HTMLAttributes<HTMLAnchorElement>) => (
             <Link props={props} setFocusedHeading={setFocusedHeading} />
@@ -385,34 +353,6 @@ const Markdown = ({
         const chartText = getTextContent(props.children);
         return <Mermaid chart={chartText} />;
     };
-
-    const toc = useMemo(() => {
-        if (showToc) {
-            if (tocRef.current.length > 0) {
-                return tocRef.current.map((item) => {
-                    return (
-                        <a
-                            key={item.href}
-                            className="toc-item text-accent hover:underline"
-                            style={{ "--indent-factor": item.depth } as React.CSSProperties}
-                            onClick={() => setFocusedHeading(item.href)}
-                        >
-                            {item.value}
-                        </a>
-                    );
-                });
-            } else {
-                return (
-                    <div
-                        className="toc-item toc-empty text-secondary"
-                        style={{ "--indent-factor": 2 } as React.CSSProperties}
-                    >
-                        No sub-headings found
-                    </div>
-                );
-            }
-        }
-    }, [showToc, tocRef]);
 
     let rehypePlugins = null;
     if (rehype) {
@@ -451,43 +391,94 @@ const Markdown = ({
     const remarkPlugins: any = [
         remarkMermaidToTag,
         remarkGfm,
-        [RemarkFlexibleToc, { tocRef: tocRef.current }],
+        [RemarkFlexibleToc, { tocRef: headings }],
         [createContentBlockPlugin, { blocks: contentBlocksMap }],
     ];
 
-    const ScrollableMarkdown = () => {
-        return (
-            <OverlayScrollbarsComponent
-                ref={contentsOsRef}
-                className={cn("content", contentClassName)}
-                options={{ scrollbars: { autoHide: "leave" } }}
-            >
-                <div className={cn(readableWidth && "mx-auto max-w-[860px]")}>
-                    <ReactMarkdown
-                        remarkPlugins={remarkPlugins}
-                        rehypePlugins={rehypePlugins}
-                        components={markdownComponents}
-                    >
-                        {transformedText}
-                    </ReactMarkdown>
-                </div>
-            </OverlayScrollbarsComponent>
-        );
-    };
+    return (
+        <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={markdownComponents}>
+            {transformedText}
+        </ReactMarkdown>
+    );
+}
 
-    const NonScrollableMarkdown = () => {
-        return (
-            <div className={cn("content non-scrollable", contentClassName)}>
-                <ReactMarkdown
-                    remarkPlugins={remarkPlugins}
-                    rehypePlugins={rehypePlugins}
-                    components={markdownComponents}
-                >
-                    {transformedText}
-                </ReactMarkdown>
-            </div>
-        );
-    };
+const Markdown = ({
+    text,
+    textAtom,
+    showTocAtom,
+    style,
+    className,
+    contentClassName,
+    resolveOpts,
+    fontSizeOverride,
+    fixedFontSizeOverride,
+    scrollable = true,
+    rehype = true,
+    readableWidth = false,
+    onClickExecute,
+}: MarkdownProps) => {
+    const textAtomValue = useAtomValueSafe<string>(textAtom);
+    const tocRef = useRef<TocItem[]>([]);
+    const showToc = useAtomValueSafe(showTocAtom) ?? false;
+    const contentsOsRef = useRef<OverlayScrollbarsComponentRef>(null);
+    const [focusedHeading, setFocusedHeading] = useState<string>(null);
+
+    // Ensure uniqueness of ids between MD preview instances.
+    const [idPrefix] = useState<string>(() => crypto.randomUUID());
+
+    useEffect(() => {
+        if (focusedHeading && contentsOsRef.current && contentsOsRef.current.osInstance()) {
+            const { viewport } = contentsOsRef.current.osInstance().elements();
+            const heading = document.getElementById(idPrefix + focusedHeading.slice(1));
+            if (heading) {
+                const headingBoundingRect = heading.getBoundingClientRect();
+                const viewportBoundingRect = viewport.getBoundingClientRect();
+                const headingTop = headingBoundingRect.top - viewportBoundingRect.top;
+                viewport.scrollBy({ top: headingTop });
+            }
+        }
+    }, [focusedHeading]);
+
+    const toc = useMemo(() => {
+        if (showToc) {
+            if (tocRef.current.length > 0) {
+                return tocRef.current.map((item) => {
+                    return (
+                        <a
+                            key={item.href}
+                            className="toc-item text-accent hover:underline"
+                            style={{ "--indent-factor": item.depth } as React.CSSProperties}
+                            onClick={() => setFocusedHeading(item.href)}
+                        >
+                            {item.value}
+                        </a>
+                    );
+                });
+            } else {
+                return (
+                    <div
+                        className="toc-item toc-empty text-secondary"
+                        style={{ "--indent-factor": 2 } as React.CSSProperties}
+                    >
+                        No sub-headings found
+                    </div>
+                );
+            }
+        }
+    }, [showToc, tocRef]);
+
+    const source = textAtomValue ?? text ?? "";
+    const documentView = useMemo(
+        () =>
+            renderDocument(
+                source,
+                { resolveOpts, onClickExecute, rehype },
+                idPrefix,
+                tocRef.current,
+                setFocusedHeading
+            ),
+        [source, resolveOpts, onClickExecute, rehype, idPrefix]
+    );
 
     const mergedStyle = { ...style };
     if (fontSizeOverride != null) {
@@ -498,7 +489,17 @@ const Markdown = ({
     }
     return (
         <div className={clsx("markdown", className)} style={mergedStyle}>
-            {scrollable ? <ScrollableMarkdown /> : <NonScrollableMarkdown />}
+            {scrollable ? (
+                <OverlayScrollbarsComponent
+                    ref={contentsOsRef}
+                    className={cn("content", contentClassName)}
+                    options={{ scrollbars: { autoHide: "leave" } }}
+                >
+                    <div className={cn(readableWidth && "mx-auto max-w-[860px]")}>{documentView}</div>
+                </OverlayScrollbarsComponent>
+            ) : (
+                <div className={cn("content non-scrollable", contentClassName)}>{documentView}</div>
+            )}
             {toc && (
                 <OverlayScrollbarsComponent className="toc mt-1" options={{ scrollbars: { autoHide: "leave" } }}>
                     <div className="toc-inner">

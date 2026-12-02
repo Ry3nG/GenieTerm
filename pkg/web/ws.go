@@ -250,6 +250,30 @@ func unregisterConn(wsConnId string, stableId string) {
 	}
 }
 
+// A busy connection can close while both queues are full. Stop forwarding
+// when the read loop ends so we don't retain the queues after the writer exits.
+func forwardRPCOutput(messages <-chan []byte, outputCh chan<- any, closeCh <-chan any) {
+	for {
+		select {
+		case <-closeCh:
+			return
+		case msgBytes, ok := <-messages:
+			if !ok {
+				return
+			}
+			msg := map[string]any{
+				"eventtype": eventbus.WSEvent_Rpc,
+				"data":      json.RawMessage(msgBytes),
+			}
+			select {
+			case outputCh <- msg:
+			case <-closeCh:
+				return
+			}
+		}
+	}
+}
+
 func HandleWsInternal(w http.ResponseWriter, r *http.Request) error {
 	stableId := r.URL.Query().Get("stableid")
 	if stableId == "" {
@@ -274,24 +298,16 @@ func HandleWsInternal(w http.ResponseWriter, r *http.Request) error {
 	eventbus.RegisterWSChannel(wsConnId, stableId, outputCh)
 	defer eventbus.UnregisterWSChannel(wsConnId)
 	wproxy := wshutil.MakeRpcProxyWithSize(fmt.Sprintf("ws:%s", stableId), WebSocketChannelSize, WebSocketChannelSize)
-	defer close(wproxy.ToRemoteCh)
 	registerConn(wsConnId, stableId, wproxy)
 	defer unregisterConn(wsConnId, stableId)
 	wg := &sync.WaitGroup{}
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer func() {
 			panichandler.PanicHandler("HandleWsInternal:outputCh", recover())
 		}()
-		// no waitgroup add here
-		// move values from rpcOutputCh to outputCh
-		for msgBytes := range wproxy.ToRemoteCh {
-			rpcWSMsg := map[string]any{
-				"eventtype": "rpc", // TODO don't hard code this (but def is in eventbus)
-				"data":      json.RawMessage(msgBytes),
-			}
-			outputCh <- rpcWSMsg
-		}
+		defer wg.Done()
+		forwardRPCOutput(wproxy.ToRemoteCh, outputCh, closeCh)
 	}()
 	go func() {
 		defer func() {
