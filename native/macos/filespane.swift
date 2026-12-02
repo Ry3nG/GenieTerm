@@ -79,6 +79,9 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     private var switchingEditor = false
     private var original: Data?
     private var pageIndex: Int64?
+    private var searchBar: PageSearchBar?
+    private var lastMatch: (query: String, offset: Int64)?
+    private(set) var searching: Task<Void, Never>?
     private var pageCount: Int64 { max(0, (current?.size ?? 1) - 1) / NativeFileStore.pageSize + 1 }
     private let pageBack = NSButton(title: "Previous", target: nil, action: nil)
     private let pageNext = NSButton(title: "Next", target: nil, action: nil)
@@ -186,12 +189,17 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
             table.addTableColumn(column)
         }
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
-        let key = settings["preview:defaultsort"] as? String ?? "name"
-        table.sortDescriptors = [NSSortDescriptor(key: ["size": "Size", "modified": "Modified"][key] ?? "Name", ascending: true)]
+        applyDefaultSort()
         folderView.documentView = table
         folderView.hasVerticalScroller = true
         folderView.hasHorizontalScroller = true
         folderView.autohidesScrollers = true
+    }
+
+    private func applyDefaultSort() {
+        let key = settings["preview:defaultsort"] as? String ?? "name"
+        let column = ["modtime": "Modified", "modified": "Modified", "size": "Size"][key] ?? "Name"
+        table.sortDescriptors = [NSSortDescriptor(key: column, ascending: key != "modtime")]
     }
 
     private func updateButtons() {
@@ -226,6 +234,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
             return
         }
         guard !disposed, mayLeaveEditor() else { address.stringValue = location.display; return }
+        cancelSearch()
         let edit = edit ?? (codeEditor ? true : nil)
         reading?.cancel()
         address.stringValue = target.display
@@ -251,15 +260,15 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
                 if !entry.directory && page == nil && entry.size <= NativeFileStore.editLimit {
                     bytes = info == nil ? Data() : try await self.store.read(entry)
                 }
-                let text: String?
-                if let bytes, !bytes.contains(0) { text = String(data: bytes, encoding: .utf8) }
-                else { text = nil }
+                let text = bytes.flatMap { NativeFileStore.utf8Text($0) }
                 try Task.checkCancellation()
                 let focused = self.hasFocus
                 self.endPreview()
                 self.editor = nil
                 self.original = nil
                 self.pageIndex = nil
+                self.searchBar = nil
+                self.lastMatch = nil
                 self.entries = list
                 self.current = info
                 self.location = entry.location
@@ -315,8 +324,8 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
             message("\(visible.count) items" + (codeEditor ? "  ·  Choose a file or enter a new path to edit." : ""))
         }
         else if let pageIndex, let current {
-            message("Page \(pageIndex + 1) of \(pageCount)  ·  \(Self.bytes(current.size))  ·  Search this page only" +
-                    (current.size > NativeFileStore.editLimit ? "  ·  10 MB edit limit" : ""))
+            message("Page \(pageIndex + 1) of \(pageCount)  ·  \(Self.bytes(current.size))" +
+                    (current.size > NativeFileStore.editLimit ? "  ·  10 MiB edit limit" : ""))
         }
         else if dirty { message(advanced == nil ? "Unsaved changes" : "Monaco  ·  Unsaved changes") }
         else if let current {
@@ -332,6 +341,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
 
     func loadPage(_ index: Int64) {
         guard !disposed, pageIndex != nil, let current, index >= 0, index < pageCount else { return }
+        cancelSearch()
         reading?.cancel()
         reading = Task {
             do {
@@ -344,6 +354,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
                 editor?.setSelectedRange(NSRange(location: 0, length: 0))
                 editor?.scrollRangeToVisible(NSRange(location: 0, length: 0))
                 pageIndex = index
+                lastMatch = nil
                 address.stringValue = location.display
                 describe()
             } catch {
@@ -352,6 +363,97 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
             }
             reading = nil
             updateButtons()
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if pageIndex != nil && hasFocus {
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            let key = event.charactersIgnoringModifiers?.lowercased()
+            if key == "f", modifiers == [.command] {
+                showPageSearch()
+                return true
+            }
+            if key == "g", modifiers == [.command] || modifiers == [.command, .shift] {
+                if let bar = searchBar, !bar.field.stringValue.isEmpty {
+                    editor?.enclosingScrollView?.isFindBarVisible = true
+                    searchPages(bar.field.stringValue, backwards: modifiers.contains(.shift))
+                } else { showPageSearch() }
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    private func showPageSearch() {
+        guard let editor, let scroll = editor.enclosingScrollView, pageIndex != nil else { return }
+        let bar = searchBar ?? PageSearchBar(width: scroll.bounds.width)
+        searchBar = bar
+        bar.onFind = { [weak self, weak bar] backwards in
+            guard let bar else { return }
+            self?.searchPages(bar.field.stringValue, backwards: backwards)
+        }
+        bar.onChange = { [weak self] in self?.cancelSearch() }
+        bar.onDone = { [weak self] in
+            guard let self else { return }
+            if self.searching != nil { self.cancelSearch() }
+            else {
+                self.editor?.enclosingScrollView?.isFindBarVisible = false
+                self.focus()
+                self.describe()
+            }
+        }
+        scroll.findBarView = bar
+        scroll.isFindBarVisible = true
+        window?.makeFirstResponder(bar.field)
+        bar.field.selectText(nil)
+    }
+
+    func cancelSearch() {
+        guard let searching else { return }
+        searching.cancel()
+        self.searching = nil
+        searchBar?.done.title = "Done"
+        describe()
+    }
+
+    func searchPages(_ query: String, backwards: Bool) {
+        guard !disposed, reading == nil, let pageIndex, let current else { return }
+        cancelSearch()
+        guard !query.isEmpty else { describe(); return }
+        let anchor: Int64
+        if let lastMatch, lastMatch.query.utf8.elementsEqual(query.utf8) {
+            anchor = lastMatch.offset + (backwards ? 0 : 1)
+        } else {
+            let start = pageIndex * NativeFileStore.pageSize
+            anchor = backwards ? start + min(current.size - start, NativeFileStore.pageSize) : start
+        }
+        searchBar?.done.title = "Stop"
+        searching = Task {
+            do {
+                let match = try await store.find(query, in: current, from: anchor, backwards: backwards) { value in
+                    if !Task.isCancelled { self.message("Searching file… \(value)%") }
+                }
+                try Task.checkCancellation()
+                if let match {
+                    self.pageIndex = match.page
+                    lastMatch = (query, match.offset)
+                    editor?.string = match.text
+                    editor?.setSelectedRange(match.selection)
+                    editor?.scrollRangeToVisible(match.selection)
+                    if window != nil { editor?.showFindIndicator(for: match.selection) }
+                    updateButtons()
+                    describe()
+                } else {
+                    lastMatch = nil
+                    message("No matches in this file.")
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                message(error.localizedDescription, error: true)
+            }
+            searching = nil
+            searchBar?.done.title = "Done"
         }
     }
 
@@ -409,8 +511,9 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     }
 
     private func showText(_ text: String, markdown: Bool) {
-        let scroll = NSTextView.scrollableTextView()
+        let scroll = pageIndex == nil ? NSTextView.scrollableTextView() : PagedTextView.scrollableTextView()
         guard let view = scroll.documentView as? NSTextView else { return }
+        (view as? PagedTextView)?.onFind = { [weak self] in self?.showPageSearch() }
         editor = view
         view.layoutManager?.allowsNonContiguousLayout = true
         view.isRichText = false
@@ -432,7 +535,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
             view.textStorage?.setAttributedString(formatted)
             view.isEditable = false
             view.isSelectable = true
-            show(MarkdownPreview(scroll: scroll, text: view, directory: location.local ? location.parent.url : nil))
+            show(MarkdownPreview(scroll: scroll, text: view, directory: location.parent, client: store.client))
             return
         }
         view.isEditable = editing
@@ -455,6 +558,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     }
 
     private func endPreview() {
+        (content.subviews.first as? MarkdownPreview)?.close()
         quickLook?.close()
         quickLook = nil
         if let temporaryPreview { try? FileManager.default.removeItem(at: temporaryPreview) }
@@ -656,6 +760,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     }
     override func dispose() {
         super.dispose()
+        cancelSearch()
         transfer?.cancel()
         reading?.cancel()
         advanced?.dispose()
@@ -673,7 +778,9 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
             describe()
         }
         meta = next
+        let sortChanged = settings["preview:defaultsort"] as? String != values["preview:defaultsort"] as? String
         settings = values
+        if sortChanged { applyDefaultSort() }
         if let editor, editing { styleEditor(editor, markdown: false) }
         advanced?.configure(editorSettings)
         if changed { navigate(Self.path(in: next), edit: requestedEdit, persist: false) }
@@ -714,7 +821,7 @@ extension NativeFilesView {
             if editing {
                 add(advanced == nil ? "Advanced Editor (Monaco)" : "Basic Editor", #selector(toggleAdvanced), enabled: idle && !switchingEditor)
             }
-            add(pageIndex == nil ? "Find…" : "Find on This Page…", #selector(findText))
+            add(pageIndex == nil ? "Find…" : "Find in File…", #selector(findText))
             if editing { add("Find and Replace…", #selector(replaceText)) }
             add(pageIndex == nil ? "Go to Line…" : "Go to Page…", #selector(jump))
         }

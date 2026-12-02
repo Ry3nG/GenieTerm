@@ -126,6 +126,7 @@ private func place(pid: pid_t, expectedID: CGWindowID?) throws -> [String: Any] 
     _ = NSRunningApplication(processIdentifier: pid)?.activate(options: [])
     let until = Date().addingTimeInterval(5)
     var observed: CGRect?
+    var raised = false
     repeat {
         var value: CFTypeRef?
         if AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success, let value {
@@ -133,6 +134,12 @@ private func place(pid: pid_t, expectedID: CGWindowID?) throws -> [String: Any] 
                 throw ProbeError("Focused benchmark window changed from \(expectedID) to \(front.id) at CG \(front.frame)")
             }
             let window = value as! AXUIElement
+            // Stage Manager can keep the just-launched window in its thumbnail strip.
+            if !raised && until.timeIntervalSinceNow < 3 {
+                _ = NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+                _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+                raised = true
+            }
             let move = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &position)!)
             let resize = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
             guard move == .success, resize == .success else {

@@ -18,6 +18,14 @@ struct HostPane: View {
     @State private var generation = UUID()
     @State private var connectionError = ""
     @State private var connected = false
+    @State private var saveSection: Task<Void, Never>?
+
+    init(ctx: ToolContext) {
+        self.ctx = ctx
+        let saved = (ctx.meta["host:tab"] as? String)?.capitalized ?? ""
+        let fallback = ctx.meta["view"] as? String == "processviewer" ? "Processes" : "Overview"
+        _section = State(initialValue: ["Overview", "Processes", "Ports", "Sessions"].contains(saved) ? saved : fallback)
+    }
 
     private var host: String { ctx.host.isEmpty ? "local" : ctx.host }
     var body: some View {
@@ -45,7 +53,14 @@ struct HostPane: View {
             else { OverviewPane(ctx: ctx, host: host) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onAppear { if ctx.meta["view"] as? String == "processviewer" { section = "Processes" } }
+        .onChange(of: section) { value in
+            let previous = saveSection
+            saveSection = Task {
+                await previous?.value
+                _ = try? await ctx.client.service("object", "UpdateObjectMeta",
+                                                   ["block:" + ctx.blockID, ["host:tab": value.lowercased()]])
+            }
+        }
         .task(id: generation) {
             connectionError = ""
             connected = false

@@ -2,8 +2,35 @@
 
 import AppKit
 
+func testTerminalSettings() throws {
+    let config: ToolData = [
+        "settings": ["term:fontsize": 13.0, "term:forwardoffer": true, "term:durable": false, "term:commandcomposer": true],
+        "connections": ["build": ["term:fontsize": 18.0, "term:forwardoffer": false, "term:durable": true,
+                                  "term:commandcomposer": true, "cmd:env": ["EXAMPLE": "ignored"]]]
+    ]
+    let prefs = TerminalPreferences(config)
+    let local = prefs.resolve([:])
+    let remote = prefs.resolve(["connection": "build", "term:fontsize": NSNull()])
+    let block = prefs.resolve(["connection": "build", "term:fontsize": 20.0, "term:commandcomposer": false])
+    let disabled = TerminalPreferences(["connections": config["connections"]!]).resolve(["connection": "build"])
+    guard local["term:fontsize"] as? Double == 13, disabled["term:commandcomposer"] as? Bool == false,
+          local["term:durable"] as? Bool == false, remote["term:durable"] as? Bool == true,
+          remote["term:forwardoffer"] as? Bool == false, remote["term:commandcomposer"] as? Bool == true,
+          remote["term:fontsize"] as? Double == 18, remote["cmd:env"] == nil,
+          block["term:fontsize"] as? Double == 20, block["term:commandcomposer"] as? Bool == false else {
+        throw WaveError("Terminal override order or omitted false settings are incorrect.")
+    }
+    let valid = try SettingsEdits.values(["window:maxtabcachesize": "1", "window:tilegapsize": "0"])
+    guard valid["window:maxtabcachesize"] as? Int == 1, valid["window:tilegapsize"] as? Int == 0,
+          (try? SettingsEdits.values(["window:maxtabcachesize": "0"])) == nil,
+          (try? SettingsEdits.values(["window:tilegapsize": "33"])) == nil else {
+        throw WaveError("Invalid workspace setting range.")
+    }
+}
+
 @MainActor
 func testWorkspace(client: WaveClient) async throws {
+    try testTerminalSettings()
     guard ProcessInfo.processInfo.environment["GENIETERM_NATIVE_HOME"] != nil else {
         throw WaveError("Workspace smoke requires an isolated native profile.")
     }
@@ -46,6 +73,12 @@ func testWorkspace(client: WaveClient) async throws {
         }
         try check(window.tabIDs.first == second.id && manager.tabName(second) == "Workspace smoke", "Tab rename or ordering was lost.")
         try check(second.panes.count == 2 && second.layout.root?.sideBySide == false, "Split down did not tile two panes.")
+        window.host.configure(["app:tabbar": "left", "window:tilegapsize": 7])
+        window.host.layoutSubtreeIfNeeded()
+        try check(window.host.paneFrame.minX > 0 && (second.view as? PaneSplit)?.dividerThickness == 7,
+                  "Sidebar and pane gap settings did not reach the active split.")
+        window.host.configure(WorkspaceManager.settings)
+        window.host.layoutSubtreeIfNeeded()
         try await wait("both split panes attached") {
             second.panes.values.allSatisfy { $0.window === window && $0.body.frame.height > 20 }
         }

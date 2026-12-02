@@ -102,7 +102,7 @@ func saveCommands(_ client: WaveClient, block: ToolData, json: String) {
     if let last = entries.last {
         let focused = (NSApp.keyWindow as? WorkspaceWindow)?.active?.focusedPane?.id
         if !NSApp.isActive || focused != id {
-            let threshold = meta["term:notifyafter"] as? Double ?? WorkspaceManager.settings["term:notifyafter"] as? Double ?? 10
+            let threshold = WorkspaceManager.preferences.resolve(meta)["term:notifyafter"] as? Double ?? 10
             CommandNotifications.shared.notify(last, threshold: threshold)
         }
     }

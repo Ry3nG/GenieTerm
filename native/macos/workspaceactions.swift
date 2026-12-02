@@ -74,7 +74,7 @@ extension WorkspaceManager {
             let size = min(72, max(6, terminal.fontSize + (command == "font-up" ? 1 : -1)))
             let meta: [String: Any] = command == "font-reset" ? ["term:fontsize": NSNull()] : ["term:fontsize": size]
             _ = try await client.service("object", "UpdateObjectMeta", ["block:" + pane.id, meta])
-            terminal.setFontSize(command == "font-reset" ? fontSize([:]) : size)
+            terminal.setFontSize(command == "font-reset" ? inheritedFontSize(pane.meta) : size)
         case "reconnect": try await pane.terminal?.reconnect()
         case "previous-command": pane.terminal?.previousCommand(nil)
         case "next-command": pane.terminal?.nextCommand(nil)
@@ -83,6 +83,15 @@ extension WorkspaceManager {
             let item = NSMenuItem()
             item.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
             NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: item)
+        case "tour":
+            let terminal = tab.layout.leaves.compactMap(\.blockID).compactMap { tab.panes[$0] }.first { $0.terminal != nil }
+            let source = pane.terminal != nil ? pane : terminal ?? pane
+            let state = try await client.service("client", "GetClientData", []) as? ToolData ?? [:]
+            let ctx = ToolContext(client: client, terminal: source.terminal, block: source.object,
+                                  open: opener(tabID: tab.id, blockID: source.id))
+            ToolPanels.shared.show("Feature Tour", size: NSSize(width: 450, height: 250)) {
+                FeatureTour(ctx: ctx, state: state, close: $0)
+            }
         case "ssh", "ai", "explain", "fix", "history", "search", "settings", "help", "palette", "completion", "inspector", "sessions":
             showTool(command, client: client, terminal: pane.terminal, block: pane.object,
                      open: opener(tabID: tab.id, blockID: pane.id))

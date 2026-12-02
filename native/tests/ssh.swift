@@ -23,6 +23,7 @@ func testLoopbackSSH(client: WaveClient) async throws {
     guard bytes == Data("GenieTerm loopback".utf8) else { throw WaveError("Unexpected forwarded response.") }
     _ = try await client.rpc("portforwardstop", ["id": id])
     try await testRemoteFiles(client: client, connection: name, directory: remote)
+    try await testMarkdown(client: client, connection: name, home: URL(fileURLWithPath: remote))
     try await testDurableJob(client: client, name: name, remote: remote)
     print("Loopback SSH host, port forwarding, files, durable output recovery, and restart passed.")
 }

@@ -258,8 +258,47 @@ final class WorkspaceHost: NSView {
     private let tools = NSPopUpButton(frame: .zero, pullsDown: true)
     private var shown: NSView?
     private var tabIDs = [String]()
+    private var sidebar: TabSidebar?
+    private var gap: CGFloat = 3
+    private static var icon = "default"
     var hidesBar = false { didSet { if hidesBar != oldValue { needsLayout = true } } }
-    var paneFrame: NSRect { NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - (hidesBar ? 0 : 36))) }
+    var paneFrame: NSRect {
+        if hidesBar { return bounds }
+        if sidebar != nil {
+            let width = min(200, max(136, floor(bounds.width / 4)))
+            return NSRect(x: width, y: 0, width: max(0, bounds.width - width), height: bounds.height)
+        }
+        return NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - 36))
+    }
+
+    static func setIcon(_ settings: ToolData) {
+        let name = settings["app:icon"] as? String ?? "default"
+        guard name != icon else { return }
+        icon = name
+        if ["black", "white"].contains(name),
+           let url = Bundle.main.url(forResource: "genieterm-logo-" + name, withExtension: "png") {
+            NSApp.applicationIconImage = NSImage(contentsOf: url)
+        } else { NSApp.applicationIconImage = nil }
+    }
+
+    func configure(_ settings: ToolData) {
+        hidesBar = settings["app:hidetabbar"] as? Bool == true
+        gap = CGFloat(max(0, min(32, settings["window:tilegapsize"] as? Int ?? 3)))
+        (shown as? PaneSplit)?.setGap(gap)
+        let left = settings["app:tabbar"] as? String == "left" && !hidesBar
+        if left && sidebar == nil {
+            let list = TabSidebar(frame: .zero)
+            list.open = { [weak self] in self?.action?("tab", $0) }
+            list.move = { [weak self] in self?.reorder?($0, $1) }
+            list.update(ids: tabIDs, titles: tabPicker.itemTitles, selected: tabPicker.indexOfSelectedItem)
+            addSubview(list)
+            sidebar = list
+        } else if !left {
+            sidebar?.removeFromSuperview()
+            sidebar = nil
+        }
+        needsLayout = true
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -300,6 +339,19 @@ final class WorkspaceHost: NSView {
     override func layout() {
         super.layout()
         let area = paneFrame
+        if shown?.frame != area { shown?.frame = area }
+        workspaces.isHidden = hidesBar
+        add.isHidden = hidesBar
+        tools.isHidden = hidesBar
+        if let sidebar {
+            segments.isHidden = true
+            tabPicker.isHidden = true
+            workspaces.frame = NSRect(x: 6, y: bounds.height - 31, width: area.minX - 12, height: 26)
+            sidebar.frame = NSRect(x: 2, y: 36, width: area.minX - 4, height: max(0, bounds.height - 72))
+            add.frame = NSRect(x: 6, y: 5, width: 38, height: 26)
+            tools.frame = NSRect(x: 46, y: 5, width: area.minX - 52, height: 26)
+            return
+        }
         let y = area.maxY + 5
         let workspaceWidth = min(175, floor(bounds.width * 0.27))
         workspaces.frame = NSRect(x: 7, y: y, width: workspaceWidth, height: 26)
@@ -307,14 +359,10 @@ final class WorkspaceHost: NSView {
         let narrow = tabs.width < CGFloat(tabIDs.count) * 68
         segments.isHidden = hidesBar || narrow
         tabPicker.isHidden = hidesBar || !narrow
-        workspaces.isHidden = hidesBar
-        add.isHidden = hidesBar
-        tools.isHidden = hidesBar
         segments.frame = tabs
         tabPicker.frame = tabs
         add.frame = NSRect(x: tabs.maxX + 4, y: y, width: 38, height: 26)
         tools.frame = NSRect(x: tabs.maxX + 45, y: y, width: 81, height: 26)
-        if shown?.frame != area { shown?.frame = area }
     }
 
     func updateWorkspaces(_ entries: [(String, String)], activeID: String) {
@@ -347,6 +395,7 @@ final class WorkspaceHost: NSView {
         if let index = ids.firstIndex(of: selected) {
             segments.selectedSegment = index
             tabPicker.selectItem(at: index)
+            sidebar?.update(ids: ids, titles: titles, selected: index)
         }
         needsLayout = true
     }
@@ -362,6 +411,7 @@ final class WorkspaceHost: NSView {
             if let shown { addSubview(shown) }
         }
         needsLayout = true
+        (shown as? PaneSplit)?.setGap(gap)
         layoutSubtreeIfNeeded()
         for pane in tab.panes.values where pane.window === window { pane.terminal?.resumeDisplay() }
         tab.focusedPane?.focus()
@@ -376,6 +426,82 @@ final class WorkspaceHost: NSView {
     @objc private func newTab(_ sender: Any?) { action?("new-tab", "") }
     @objc private func openTool(_ sender: NSPopUpButton) {
         if let name = sender.selectedItem?.representedObject as? String { action?(name, "") }
+    }
+}
+
+private final class TabSidebar: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
+    private let table = NSTableView()
+    private let type = NSPasteboard.PasteboardType("dev.ry3ng.genieterm.tab")
+    private var ids = [String]()
+    private var titles = [String]()
+    private var updating = false
+    var open: ((String) -> Void)?
+    var move: ((String, String) -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        table.headerView = nil
+        table.style = .sourceList
+        table.rowHeight = 28
+        table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Tab")))
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        table.delegate = self
+        table.dataSource = self
+        table.setAccessibilityLabel("Tabs")
+        table.registerForDraggedTypes([type])
+        table.setDraggingSourceOperationMask(.move, forLocal: true)
+        table.allowsEmptySelection = false
+        documentView = table
+        hasVerticalScroller = true
+        autohidesScrollers = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(ids: [String], titles: [String], selected: Int) {
+        updating = true
+        let changed = self.ids != ids || selected != table.selectedRow
+        self.ids = ids
+        self.titles = titles
+        table.reloadData()
+        if ids.indices.contains(selected) {
+            table.selectRowIndexes(IndexSet(integer: selected), byExtendingSelection: false)
+            if changed { table.scrollRowToVisible(selected) }
+        }
+        updating = false
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { ids.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let label = NSTextField(labelWithString: titles[row])
+        label.lineBreakMode = .byTruncatingTail
+        label.toolTip = titles[row]
+        return label
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        if !updating && ids.indices.contains(table.selectedRow) { open?(ids[table.selectedRow]) }
+    }
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        let item = NSPasteboardItem()
+        item.setString(ids[row], forType: type)
+        return item
+    }
+
+    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+                   proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+        return operation == .above && info.draggingSource as? NSTableView === table ? .move : []
+    }
+
+    func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+                   dropOperation operation: NSTableView.DropOperation) -> Bool {
+        guard let id = info.draggingPasteboard.string(forType: type), let index = ids.firstIndex(of: id) else { return false }
+        let destination = row > index ? row - 1 : row
+        guard ids.indices.contains(destination), destination != index else { return false }
+        move?(id, ids[destination])
+        return true
     }
 }
 

@@ -138,6 +138,23 @@ final class PaneLayout {
 
 final class PaneSplit: NSSplitView, NSSplitViewDelegate {
     override var isFlipped: Bool { true }
+    private var gap: CGFloat = 3
+    override var dividerThickness: CGFloat { gap }
+
+    func setGap(_ value: CGFloat) {
+        if gap != value {
+            gap = value
+            adjustSubviews()
+            needsDisplay = true
+        }
+        for case let split as PaneSplit in subviews { split.setGap(value) }
+    }
+
+    func splitView(_ splitView: NSSplitView, effectiveRect proposed: NSRect, forDrawnRect drawn: NSRect,
+                   ofDividerAt index: Int) -> NSRect {
+        let extra = max(0, (6 - gap) / 2)
+        return drawn.insetBy(dx: isVertical ? -extra : 0, dy: isVertical ? 0 : -extra)
+    }
     let node: PaneNode
     let changed: () -> Void
 

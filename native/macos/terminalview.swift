@@ -102,6 +102,8 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     private var lastRead: TimeInterval = 0
     private var framePending = false
     private var deferredRead = false
+    private var blink: Timer?
+    private var cursorOff = false
 
     init(frame: NSRect, clipboard: NSPasteboard = .general) {
         self.clipboard = clipboard
@@ -130,6 +132,31 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     func resumeDisplay() {
         if window?.firstResponder === self { window?.title = windowTitle }
         if deferredRead { scheduleRead() }
+        updateBlink()
+    }
+
+    private var shouldBlink: Bool {
+        options["term:cursorblink"] as? Bool == true && core != nil && screen?.cursor.visible == true &&
+            window?.isKeyWindow == true && window?.firstResponder === self && screen?.exit == nil
+    }
+
+    private func updateBlink() {
+        if cursorOff { cursorOff = false; setNeedsDisplay(cursorRect) }
+        guard shouldBlink else {
+            blink?.invalidate()
+            blink = nil
+            return
+        }
+        if let blink { blink.fireDate = Date(timeIntervalSinceNow: 0.55); return }
+        blink = Timer.scheduledTimer(withTimeInterval: 0.55, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                guard self.shouldBlink else { self.updateBlink(); return }
+                self.cursorOff.toggle()
+                self.setNeedsDisplay(self.cursorRect)
+            }
+        }
+        blink?.tolerance = 0.05
     }
 
     private func fontFaces() -> [NSFont] {
@@ -140,6 +167,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     func configure(settings: [String: Any], themes: [String: Any]) {
         options = settings
+        updateBlink()
         let name = settings["term:theme"] as? String ?? ""
         let theme = themes[name] as? [String: Any] ?? [:]
         let base = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
@@ -202,6 +230,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         wave?.close()
         wave = nil
         core = nil
+        updateBlink()
         gt_close(handle)
         wake = nil
     }
@@ -318,6 +347,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
         }
         let old = screen
         screen = next
+        if old?.cursor != next.cursor { updateBlink() }
         didUpdateInput(old: old, next: next)
         if old?.latest?.text != next.latest?.text || old?.latest?.running != next.latest?.running ||
             old?.latest?.exitcode != next.latest?.exitcode || old?.exit != next.exit || old == nil {
@@ -422,7 +452,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
             NSBezierPath(ovalIn: NSRect(x: 3, y: y - 2, width: 4, height: 4)).fill()
         }
         let cursor = screen.cursor
-        if cursor.visible && (first..<limit).contains(cursor.row) {
+        if cursor.visible && !cursorOff && (first..<limit).contains(cursor.row) {
             let rect = cellRect(col: cursor.col, row: cursor.row)
             color(screen.foreground).setFill()
             switch options["term:cursor"] as? String {
@@ -557,6 +587,10 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
     override func rightMouseDown(with event: NSEvent) {
         if reportMouse(event, button: 2) { return }
         window?.makeFirstResponder(self)
+        if options["app:rightclickpaste"] as? Bool == true && !event.modifierFlags.contains(.shift) {
+            paste(nil)
+            return
+        }
         let menu = NSMenu()
         menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Paste", action: #selector(paste(_:)), keyEquivalent: "").target = self
@@ -598,6 +632,9 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     override func becomeFirstResponder() -> Bool {
         if screen?.reportfocus == true { send("\u{1b}[I") }
+        if options["term:cursorblink"] as? Bool == true {
+            DispatchQueue.main.async { [weak self] in self?.updateBlink() }
+        }
         return super.becomeFirstResponder()
     }
 
@@ -687,7 +724,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     private func pasteText(_ value: String) {
         var text = value.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
-        if screen?.bracketedpaste == true {
+        if screen?.bracketedpaste == true && options["term:allowbracketedpaste"] as? Bool != false {
             text = text.replacingOccurrences(of: "\u{1b}", with: "").replacingOccurrences(of: "\u{009b}", with: "")
             text = "\u{1b}[200~" + text + "\u{1b}[201~"
         }

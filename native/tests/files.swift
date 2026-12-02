@@ -110,8 +110,11 @@ func testFiles(client: WaveClient) async throws {
         throw FileProblem("CSV preview did not sort numerically.")
     }
     let large = try source.child("large.log")
-    let first = String(repeating: "a", count: Int(NativeFileStore.pageSize) - 1) + "🐈"
-    try (Data(first.utf8) + Data(repeating: 66, count: NativeFileStore.editLimit)).write(to: large.url)
+    let first = "\u{feff}" + String(repeating: "a", count: Int(NativeFileStore.pageSize) - 4) + "🐈"
+    var fixture = Data(first.utf8) + Data(repeating: 66, count: NativeFileStore.editLimit)
+    let second = 2 * Int(NativeFileStore.pageSize) + (1 << 20) - 1
+    fixture.replaceSubrange(second..<(second + 4), with: "🐈".utf8)
+    try fixture.write(to: large.url)
     pane.navigate(large, edit: true)
     await pane.reading?.value
     guard pane.editor?.isEditable == false, pane.editor?.string == first else { throw FileProblem("Invalid first page.") }
@@ -119,6 +122,29 @@ func testFiles(client: WaveClient) async throws {
     await pane.reading?.value
     guard pane.editor?.string == String(repeating: "B", count: Int(NativeFileStore.pageSize) - 3) else {
         throw FileProblem("Paging split a UTF-8 scalar.")
+    }
+    let find = NSMenuItem()
+    find.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
+    pane.editor?.performTextFinderAction(find)
+    guard let bar = pane.editor?.enclosingScrollView?.findBarView as? PageSearchBar else {
+        throw FileProblem("Paged document did not open whole-file search.")
+    }
+    bar.field.stringValue = "🐈B"
+    for (backwards, page) in [(false, 18), (false, 1), (true, 18)] {
+        bar.onFind?(backwards)
+        await pane.searching?.value
+        guard let view = pane.editor, !view.isEditable, !pane.dirty,
+              (view.string as NSString).substring(with: view.selectedRange()) == "🐈B",
+              pane.status.stringValue.hasPrefix("Page \(page) of") else {
+            throw FileProblem("Cross-page search failed. " + pane.status.stringValue)
+        }
+    }
+    pane.searchPages("absent", backwards: false)
+    let pending = pane.searching
+    pane.cancelSearch()
+    await pending?.value
+    guard pane.searching == nil, pane.status.stringValue.hasPrefix("Page 18 of") else {
+        throw FileProblem("Cancelled search changed the displayed page.")
     }
     try await testAdvancedEditor(pane, file: source.child("example.json"))
 
@@ -228,11 +254,17 @@ func testRemoteFiles(client: WaveClient, connection: String, directory: String) 
         }
         try await store.delete(empty)
         guard try await store.stat(empty) == nil else { throw FileProblem("SSH delete failed.") }
-        let large = Data(repeating: 65, count: 8 * 1024 * 1024)
+        var large = Data(repeating: 65, count: 8 * 1024 * 1024)
+        let split = Int(NativeFileStore.pageSize) - 2
+        large.replaceSubrange(split..<(split + 6), with: "边界".utf8)
         try await store.save(name, bytes: large, baseline: store.stat(name), original: edited)
         guard let updated = try await store.stat(name), updated.size == large.count,
               try await store.page(updated, index: 2)?.utf8.count == Int(NativeFileStore.pageSize) else {
             throw FileProblem("SSH large document save or preview failed.")
+        }
+        guard let match = try await store.find("边界", in: updated, from: 0, backwards: false, progress: { _ in }),
+              match.offset == split, (match.text as NSString).substring(with: match.selection) == "边界" else {
+            throw FileProblem("SSH search lost a match across a page boundary.")
         }
     } catch {
         try? await store.delete(base)

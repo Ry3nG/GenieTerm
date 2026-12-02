@@ -86,7 +86,10 @@ func testVDOMContexts(_ manager: WorkspaceManager, window: WorkspaceWindow) asyn
             if test() { return }
             try await Task.sleep(nanoseconds: 25_000_000)
         }
-        throw WaveError("VDOM timed out: " + message)
+        let states = pane.apps.map { slot, app in
+            "\(slot) rendered=\(rendered.contains(app.id)), loading=\(app.view.web?.isLoading == true), \(app.view.message)"
+        }
+        throw WaveError("VDOM timed out: \(message). \(states.joined(separator: ", "))")
     }
     let count = tab.panes.count
     let separate = try await create(["newblock": true, "magnified": true])

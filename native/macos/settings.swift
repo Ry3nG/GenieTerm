@@ -17,6 +17,16 @@ struct SettingsEdits {
             if text.isEmpty { result[key] = NSNull(); continue }
             result[key] = text
             switch key {
+            case "window:tilegapsize":
+                guard let points = Int(text), (0...32).contains(points) else {
+                    throw FileProblem("Use a pane gap from 0 to 32 points.")
+                }
+                result[key] = points
+            case "window:maxtabcachesize":
+                guard let count = Int(text), (1...64).contains(count) else {
+                    throw FileProblem("Keep between 1 and 64 tab views per window.")
+                }
+                result[key] = count
             case "term:fontsize", "editor:fontsize":
                 guard let size = Double(text), (8...48).contains(size) else {
                     throw FileProblem("Use a font size from 8 to 48.")
@@ -100,11 +110,12 @@ struct NativeSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Picker("Settings", selection: $tab) {
-                ForEach(["Terminal", "Files", "Browser", "Command AI"], id: \.self) { Text($0) }
+                ForEach(["Workspace", "Terminal", "Files", "Browser", "Command AI"], id: \.self) { Text($0) }
             }.pickerStyle(.segmented).labelsHidden()
             ScrollView {
                 Form {
                     switch tab {
+                    case "Workspace": workspace
                     case "Files": files
                     case "Browser": browser
                     case "Command AI": commandAI
@@ -143,7 +154,35 @@ struct NativeSettings: View {
         }
     }
 
+    @ViewBuilder private var workspace: some View {
+        Picker("Appearance", selection: field("app:theme", "dark")) {
+            Text("Dark").tag("dark")
+            Text("Light").tag("light")
+        }
+        Picker("App icon", selection: field("app:icon", "default")) {
+            Text("Default").tag("default")
+            Text("Black").tag("black")
+            Text("White").tag("white")
+        }
+        Picker("Tab bar position", selection: field("app:tabbar", "top")) {
+            Text("Top").tag("top")
+            Text("Left").tag("left")
+        }
+        Toggle("Hide the tab bar", isOn: check("app:hidetabbar", false))
+        Toggle("Restore the last window after closing it", isOn: check("window:savelastwindow", false))
+            .help("If disabled, closing the last window discards its unnamed workspace.")
+        TextField("Gap between panes", text: field("window:tilegapsize"), prompt: Text("3"))
+        TextField("Cached tabs per window", text: field("window:maxtabcachesize"), prompt: Text("10"))
+        Text("A lower limit releases idle terminal views sooner. Shells keep running. Active work and tools can exceed this limit.")
+            .font(.caption).foregroundColor(.secondary)
+        Toggle("Confirm before closing running work or unsaved tabs", isOn: check("window:confirmclose", false))
+        Toggle("Always confirm before closing a tab", isOn: check("tab:confirmclose", false))
+        Toggle("Confirm before quitting with running commands", isOn: check("app:confirmquit", true))
+    }
+
     @ViewBuilder private var terminal: some View {
+        Text("Terminal settings can be overridden by a connection or an individual block.")
+            .font(.caption).foregroundColor(.secondary)
         HStack {
             TextField("Local shell", text: field("term:localshellpath"), prompt: Text("Login shell"))
             Button("Browse…") {
@@ -155,10 +194,6 @@ struct NativeSettings: View {
         Text("Shell changes apply to new local sessions.").font(.caption).foregroundColor(.secondary)
         TextField("Font family", text: field("term:fontfamily"), prompt: Text("System monospace"))
         TextField("Font size", text: field("term:fontsize"), prompt: Text("14"))
-        Picker("Appearance", selection: field("app:theme", "dark")) {
-            Text("Dark").tag("dark")
-            Text("Light").tag("light")
-        }
         Picker("Terminal theme", selection: field("term:theme")) {
             Text("Native default").tag("")
             ForEach(themes, id: \.self) { Text($0) }
@@ -168,8 +203,8 @@ struct NativeSettings: View {
             Text("Classic").tag("classic")
         }
         TextField("Scrollback lines", text: field("term:scrollback"), prompt: Text("2000"))
-        Toggle("Copy text on selection", isOn: check("term:copyonselect", true))
-        DisclosureGroup("Input and notifications") {
+        Toggle("Suggest completions while typing", isOn: check("term:commandcomposer", false))
+        DisclosureGroup("Input and clipboard") {
             Picker("Cursor", selection: field("term:cursor", "block")) {
                 ForEach(["block", "bar", "underline"], id: \.self) { Text($0.capitalized) }
             }
@@ -177,17 +212,35 @@ struct NativeSettings: View {
                 Text("Always").tag("always")
                 Text("Focused terminal").tag("focus")
             }
+            Toggle("Blink the cursor", isOn: check("term:cursorblink", false))
+            Toggle("Copy text on selection", isOn: check("term:copyonselect", true))
+            Toggle("Trim trailing whitespace when copying", isOn: check("term:trimtrailingwhitespace", true))
+            Toggle("Paste on right click", isOn: check("app:rightclickpaste", false))
+            Toggle("Allow bracketed paste", isOn: check("term:allowbracketedpaste", true))
+                .help("Lets supported programs distinguish pasted text from typed keys.")
             Toggle("Use Option as Meta", isOn: check("term:macoptionismeta", false))
             Toggle("Shift-Return inserts a newline", isOn: check("term:shiftenternewline", true))
+        }
+        DisclosureGroup("Remote sessions and notifications") {
+            Toggle("Keep new SSH shells across disconnects", isOn: check("term:durable", true))
+                .help("Requires the GenieTerm helper on the remote host.")
+            Toggle("Offer port forwarding for remote links", isOn: check("term:forwardoffer", true))
             Toggle("Sound the terminal bell", isOn: check("term:bellsound", false))
+            Toggle("Signal a bell in the Dock when inactive", isOn: check("term:bellindicator", true))
             TextField("Notify after (seconds, 0 disables)", text: field("term:notifyafter"), prompt: Text("10"))
         }
     }
 
     @ViewBuilder private var files: some View {
         Toggle("Show hidden files", isOn: check("preview:showhiddenfiles", true))
+        Picker("Sort new folders by", selection: field("preview:defaultsort", "name")) {
+            Text("Name").tag("name")
+            Text("Last modified").tag("modtime")
+        }
         TextField("Editor font size", text: field("editor:fontsize"), prompt: Text("13"))
         Toggle("Wrap long lines", isOn: check("editor:wordwrap", false))
+        Toggle("Show a minimap in the advanced editor", isOn: check("editor:minimapenabled", false))
+        Toggle("Pin scope headings in the advanced editor", isOn: check("editor:stickyscrollenabled", false))
     }
 
     @ViewBuilder private var browser: some View {

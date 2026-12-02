@@ -16,9 +16,9 @@ final class MarkdownPreview: NSView, NSTextViewDelegate {
     private let contents = NSPopUpButton(frame: .zero, pullsDown: true)
     private var headings: [Int] = []
     private var anchors: [String: Int] = [:]
-    private var rendering: Task<Void, Never>?
+    private(set) var rendering: Task<Void, Never>?
 
-    init(scroll: NSScrollView, text: NSTextView, directory: URL?) {
+    init(scroll: NSScrollView, text: NSTextView, directory: FileLocation, client: WaveClient) {
         self.text = text
         super.init(frame: .zero)
         text.delegate = self
@@ -69,18 +69,19 @@ final class MarkdownPreview: NSView, NSTextViewDelegate {
         }
         var media: [(range: NSRange, source: Media)] = []
         document.enumerateAttributes(in: full) { attributes, range, stop in
-            if let image = attributes[.markdownImage] as? URL, let directory {
-                media.append((range, .image(directory, image)))
+            if let image = attributes[.markdownImage] as? URL, let parts = MarkdownImage.path(image) {
+                media.append((range, .image(parts)))
             } else if attributes[.markdownDiagram] != nil {
                 media.append((range, .diagram(string.substring(with: range))))
             }
             if media.count == 64 { stop.pointee = true }
         }
-        if !media.isEmpty { render(media) }
+        if !media.isEmpty { render(media, directory: directory, client: client) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
     deinit { rendering?.cancel() }
+    func close() { rendering?.cancel() }
 
     @objc private func selectHeading() {
         if let index = contents.selectedItem?.tag { jump(index) }
@@ -106,14 +107,15 @@ final class MarkdownPreview: NSView, NSTextViewDelegate {
     }
 
     private enum Media {
-        case image(URL, URL)
+        case image([String])
         case diagram(String)
     }
 
-    private func render(_ media: [(range: NSRange, source: Media)]) {
+    private func render(_ media: [(range: NSRange, source: Media)], directory: FileLocation, client: WaveClient) {
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         rendering = Task { [weak self] in
             var diagrams: MermaidRenderer?
+            var remote = RemoteMarkdownImages(client: client)
             var shift = 0
             var pixels = 8_000_000
             for item in media {
@@ -121,8 +123,12 @@ final class MarkdownPreview: NSView, NSTextViewDelegate {
                 let bitmap: CGImage?
                 let scale: CGFloat
                 switch item.source {
-                case .image(let directory, let url):
-                    bitmap = await MarkdownImage.read(url, in: directory)
+                case .image(let parts):
+                    if directory.local {
+                        bitmap = await MarkdownImage.read(parts, in: directory.url)
+                    } else {
+                        bitmap = try? await remote.read(parts, in: directory)
+                    }
                     scale = 1
                 case .diagram(let source):
                     if diagrams == nil { diagrams = try? MermaidRenderer(dark: dark) }
@@ -162,27 +168,35 @@ private final class MarkdownAttachment: NSTextAttachment {
 }
 
 enum MarkdownImage {
-    static func read(_ url: URL, in root: URL) async -> CGImage? {
-        let path = url.path
-        guard root.isFileURL, root.path != "/", url.scheme == nil, url.host == nil,
-              !path.hasPrefix("/"), !path.contains("\0"), !path.contains("\\"),
-              !path.split(separator: "/").contains(".."),
+    static let byteLimit = 8 << 20
+
+    static func path(_ url: URL) -> [String]? {
+        let bytes = url.path.utf8
+        guard url.scheme == nil, url.host == nil, bytes.count <= 4096,
+              bytes.first != UInt8(ascii: "/"), !bytes.contains(0), !bytes.contains(UInt8(ascii: "\\")),
               ["png", "jpg", "jpeg", "gif", "webp"].contains(url.pathExtension.lowercased()) else { return nil }
+        let parts = bytes.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }.filter { $0 != "." }
+        guard !parts.isEmpty, !parts.contains("..") else { return nil }
+        return parts
+    }
+
+    fileprivate static func read(_ parts: [String], in root: URL) async -> CGImage? {
+        guard root.isFileURL, root.path != "/" else { return nil }
         // Resolve every component against the same directory descriptor without following symlinks.
         let directory = open(root.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard directory >= 0 else { return nil }
         defer { close(directory) }
-        let fd = openat(directory, path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+        let fd = openat(directory, parts.joined(separator: "/"), O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? file.close() }
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= 8 << 20,
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= byteLimit,
               let data = try? file.read(upToCount: Int(info.st_size)) else { return nil }
-        return bitmap(data)
+        return await bitmap(data)
     }
 
-    static func bitmap(_ data: Data) -> CGImage? {
+    static func bitmap(_ data: Data) async -> CGImage? {
         guard data.starts(with: [0x89, 0x50, 0x4e, 0x47]) || data.starts(with: [0xff, 0xd8, 0xff]) ||
               data.starts(with: "GIF8".utf8) || (data.starts(with: "RIFF".utf8) && data.dropFirst(8).starts(with: "WEBP".utf8)),
               let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -194,6 +208,66 @@ enum MarkdownImage {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: 2048,
         ] as CFDictionary)
+    }
+}
+
+@MainActor
+private struct RemoteMarkdownImages {
+    let client: WaveClient
+    private var remainingBytes = 32 << 20
+    private var remainingEntries = 16_384
+    private var remainingLists = 128
+
+    init(client: WaveClient) { self.client = client }
+
+    // fileinfo follows symlinks. Directory listings preserve each component's
+    // own mode; check them before reading and compare metadata on every chunk.
+    private mutating func entry(_ name: String, in folder: FileLocation) async throws -> FileEntry? {
+        guard remainingLists > 0, remainingEntries > 0 else { return nil }
+        try Task.checkCancellation()
+        remainingLists -= 1
+        let args: [String: Any] = ["path": folder.uri, "opts": ["limit": remainingEntries]]
+        for try await page in client.stream("fileliststream", args, timeoutMS: 10_000) {
+            try Task.checkCancellation()
+            guard let entries = (page as? [String: Any])?["fileinfo"] as? [[String: Any]] else { return nil }
+            remainingEntries -= entries.count
+            guard remainingEntries >= 0 else { return nil }
+            for info in entries {
+                guard let file = info["name"] as? String, file.utf8.elementsEqual(name.utf8) else { continue }
+                let entry = try FileEntry(folder.child(name), info: info)
+                guard !entry.link, let mode = info["modestr"] as? String,
+                      mode.first == (entry.directory ? "d" : "-") else { return nil }
+                return entry
+            }
+        }
+        return nil
+    }
+
+    mutating func read(_ parts: [String], in root: FileLocation) async throws -> CGImage? {
+        guard remainingBytes > 0, root.path != "/", !root.connection.contains("/"), parts.count <= 12,
+              !parts.contains(where: { $0.contains(":") }), let name = parts.last else { return nil }
+        var folder = root
+        for part in parts.dropLast() {
+            guard let next = try await entry(part, in: folder), next.directory else { return nil }
+            folder = next.location
+        }
+        guard let file = try await entry(name, in: folder), !file.directory, file.size > 0,
+              file.size <= min(MarkdownImage.byteLimit, remainingBytes) else { return nil }
+        remainingBytes -= Int(file.size)
+        var data = Data(capacity: Int(file.size))
+        while data.count < file.size {
+            let count = min(1 << 20, Int(file.size) - data.count)
+            let args: [String: Any] = ["info": ["path": file.location.uri], "at": ["offset": data.count, "size": count]]
+            guard let result = try await client.rpc("fileread", args, timeoutMS: 15_000) as? [String: Any],
+                  let info = result["info"] as? [String: Any], let encoded = result["data64"] as? String,
+                  encoded.utf8.count == (count + 2) / 3 * 4 else { return nil }
+            let current = try FileEntry(file.location, info: info)
+            guard current.mode == file.mode, current.size == file.size, current.modified == file.modified,
+                  let bytes = Data(base64Encoded: encoded), bytes.count == count else { return nil }
+            data.append(bytes)
+        }
+        try Task.checkCancellation()
+        return await MarkdownImage.bitmap(data)
     }
 }
 
@@ -258,7 +332,7 @@ private final class MermaidRenderer: NSObject, WKNavigationDelegate {
             return canvas.toDataURL("image/png").split(",")[1];
             """, arguments: ["source": source, "dark": dark], in: nil, contentWorld: .defaultClient)
         guard let encoded = result as? String, let data = Data(base64Encoded: encoded) else { return nil }
-        return MarkdownImage.bitmap(data)
+        return await MarkdownImage.bitmap(data)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

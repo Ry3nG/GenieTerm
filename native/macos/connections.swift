@@ -10,13 +10,22 @@ struct Connections: View {
     @State private var host = ""
     @State private var user = ""
     @State private var port = ""
-    @State private var durable = true
+    @State private var durable: Bool?
     @State private var error = ""
     @State private var pending: Task<Void,Never>?
     @State private var observation: UUID?
 
     private var name: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var status: ToolData { statuses[name] ?? [:] }
+    private var supportsDurable: Bool {
+        !name.isEmpty && name != "local" && !name.hasPrefix("local:") && !name.hasPrefix("wsl://")
+    }
+    private var keepShell: Binding<Bool> {
+        Binding(get: {
+            guard supportsDurable else { return false }
+            return durable ?? (WorkspaceManager.preferences.resolve(["connection": name])["term:durable"] as? Bool ?? true)
+        }, set: { durable = $0 })
+    }
 
     private func update(_ info: ToolData) {
         guard let key = info["connection"] as? String, !key.isEmpty, key != "local" else { return }
@@ -27,6 +36,7 @@ struct Connections: View {
     private func connect(_ view: String) {
         let target = name
         guard !target.isEmpty else { return }
+        let override = supportsDurable ? durable : nil
         error = ""
         pending = Task {
             defer { pending = nil }
@@ -43,7 +53,10 @@ struct Connections: View {
                 _ = try await ctx.client.rpc("connconnect", ["host":target, "keywords":keywords, "logblockid":ctx.blockID])
                 try Task.checkCancellation()
                 var meta: ToolData = ["view":view, "connection":target]
-                if view == "term" { meta["controller"] = "shell"; meta["term:durable"] = durable }
+                if view == "term" {
+                    meta["controller"] = "shell"
+                    if let override { meta["term:durable"] = override }
+                }
                 ctx.open(meta)
                 close()
             } catch { self.error = error.localizedDescription }
@@ -67,7 +80,9 @@ struct Connections: View {
             HStack {
                 TextField("User override", text: $user)
                 TextField("Port", text: $port).frame(width: 68)
-                Toggle("Keep shell across disconnects", isOn: $durable)
+                Toggle("Keep shell across disconnects", isOn: keepShell)
+                    .disabled(!supportsDurable)
+                    .onChange(of: name) { _ in durable = nil }
             }
             List(hosts.filter { name.isEmpty || $0.localizedCaseInsensitiveContains(name) }, id: \.self) { item in
                 Button { host = item; port = ""; user = "" } label: {

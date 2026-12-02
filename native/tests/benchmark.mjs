@@ -163,6 +163,10 @@ async function measure(kind, tabs, run) {
     const display = JSON.parse(placement.stdout);
     // The shipping app releases hidden WebGL contexts ten seconds after a tab becomes inactive.
     await sleep(15000);
+    const verify = await exec(windowProbe, [String(s.app.pid), "--position", String(display.windowID)], { timeout: 10000 });
+    const beforeIdle = JSON.parse(verify.stdout);
+    if (beforeIdle.displayID !== display.displayID) throw Error("Benchmark moved to another display");
+    await sleep(350);
     const { idle, shells } = await poll(tabs + " live shells in the app process tree", async () => {
       const idle = await snapshot(s);
       const ready = new Set(readyShells(home));
@@ -173,7 +177,7 @@ async function measure(kind, tabs, run) {
     const activePid = shells[0].pid;
     report.idleProcesses = idle;
     report.idleFootprintBytes = totalFootprint(idle);
-    report.geometry = { display, electronWindowBeforePositioning: s.geometry, shellCells: shells.map((p) => readFileSync(join(home, "ready-" + p.pid), "utf8").trim()) };
+    report.geometry = { display, beforeIdle, electronWindowBeforePositioning: s.geometry, shellCells: shells.map((p) => readFileSync(join(home, "ready-" + p.pid), "utf8").trim()) };
     const outputFile = join(home, "output.json");
     const runInShell = (mode, result) => submit(home, activePid, [python, workload, mode, result].map(shQuote).join(" "));
     const before = await snapshot(s);

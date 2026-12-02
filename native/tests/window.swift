@@ -100,9 +100,11 @@ struct WindowSmoke {
 
         clipboard.clearContents()
         clipboard.setString("printf '%s%s\\n' native- paste", forType: .string)
-        view.paste(nil)
+        view.configure(settings: ["app:rightclickpaste": true, "term:cursorblink": true], themes: [:])
+        view.rightMouseDown(with: pointer(.rightMouseDown, 0, selectedRow))
         press(36, "\r")
-        try wait(row("native-paste") != nil, "Paste")
+        try wait(row("native-paste") != nil, "Right-click paste")
+        view.configure(settings: [:], themes: [:])
         view.send("printf '%s%s\\n' key- ay")
         press(123, String(UnicodeScalar(NSLeftArrowFunctionKey)!))
         view.insertText("b", replacementRange: absent)

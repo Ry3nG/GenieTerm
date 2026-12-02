@@ -122,6 +122,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return item
         }
         let app = submenu("GenieTerm Native")
+        app.addItem(withTitle: "About GenieTerm Native", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
         command(app, "Settings…", "settings", ",")
         app.addItem(.separator())
         app.addItem(withTitle: "Hide GenieTerm Native", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
@@ -198,6 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.windowsMenu = window
         let help = submenu("Help")
         command(help, "Quick Start", "help", "?")
+        command(help, "Feature Tour", "tour")
         NSApp.helpMenu = help
         return bar
     }

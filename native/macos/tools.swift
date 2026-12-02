@@ -189,6 +189,77 @@ func showTool(_ action: String, client: WaveClient, terminal: TerminalView?, blo
 }
 
 @MainActor
+struct FeatureTour: View {
+    let ctx: ToolContext
+    let close: () -> Void
+    private let clientID: String
+    private static let version = "v1.6.0"
+    private static let topics = [
+        ("history", "Command History", "Search past commands by text. Select a result to revisit its output or reuse the command at the prompt."),
+        ("output", "Command Output", "Run a command first. Click its marker beside the prompt to search and copy the output independently of the live terminal."),
+        ("host", "Listening Ports", "View the ports on this host. On SSH, forward a service to your Mac and open it in the browser."),
+        ("files", "Files", "Browse the shell’s current directory. Open a file to preview or edit it, or transfer it between hosts.")
+    ]
+    @State private var index: Int
+    @State private var saving = false
+    @State private var error = ""
+
+    init(ctx: ToolContext, state: ToolData, close: @escaping () -> Void) {
+        self.ctx = ctx
+        self.close = close
+        clientID = state["oid"] as? String ?? ""
+        let meta = state["meta"] as? ToolData ?? [:]
+        let resume = meta["onboarding:featureversion"] as? String == Self.version &&
+            meta["onboarding:featuretour"] as? String != "done"
+        let saved = Self.topics.firstIndex { $0.0 == meta["onboarding:featurestep"] as? String } ?? 0
+        _index = State(initialValue: resume ? saved : 0)
+    }
+
+    var body: some View {
+        let (id, title, detail) = Self.topics[index]
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.title2.bold())
+            Text(detail).fixedSize(horizontal: false, vertical: true)
+            if id == "output" && ctx.terminal == nil {
+                Text("Open a shell and resume the tour from Help.").foregroundStyle(.secondary)
+            } else {
+                Button("Open " + title) {
+                    switch id {
+                    case "output": ctx.open(["action": "inspector"])
+                    case "host": ctx.open(["view": "host", "connection": ctx.host, "host:tab": "ports"])
+                    case "files": ctx.openView("preview")
+                    default: ctx.open(["action": id])
+                    }
+                }
+            }
+            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            Spacer()
+            HStack {
+                Button("Back") { move(to: index - 1) }.disabled(index == 0)
+                Spacer()
+                Button(index + 1 == Self.topics.count ? "Finish" : "Next") { move(to: index + 1) }
+                    .keyboardShortcut(.defaultAction)
+            }.disabled(saving)
+        }
+    }
+
+    private func move(to next: Int) {
+        let done = next == Self.topics.count
+        let meta = ["onboarding:featureversion": Self.version, "onboarding:featuretour": done ? "done" : "active",
+                    "onboarding:featurestep": Self.topics[done ? 0 : next].0]
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                _ = try await ctx.client.service("object", "UpdateObjectMeta", ["client:" + clientID, meta])
+                error = ""
+                if done { close() } else { index = next }
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+@MainActor
 private struct ToolPalette: View {
     let ctx: ToolContext
     let close: () -> Void
@@ -239,6 +310,7 @@ private struct ToolPalette: View {
         VStack(alignment: .leading, spacing: 8) {
             if help {
                 Text("Run a command in the terminal. Open a tab with ⌘T or split the current block with ⌘D. Drag a block header to change the layout.")
+                Button("Feature Tour") { close(); ctx.open(["action": "tour"]) }
             }
             PaletteSearch(query: $query, navigate: { delta in
                 if !rows.isEmpty { selected = (selected + delta + rows.count) % rows.count }

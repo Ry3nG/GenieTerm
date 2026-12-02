@@ -13,7 +13,7 @@ func testIntegration() async throws {
     try await testWaveServer(client: client)
     try await testLoopbackSSH(client: client)
     try await testFiles(client: client)
-    try await testMarkdown()
+    try await testMarkdown(client: client)
     try await testTools(client, port: port)
     try await testVDOM(client: client)
     try await testWorkspace(client: client)

@@ -2,10 +2,55 @@
 
 import AppKit
 
+struct TerminalPreferences {
+    private let defaults: ToolData
+    private let connections: [String: ToolData]
+
+    init(_ config: ToolData) {
+        let settings = config["settings"] as? ToolData ?? [:]
+        var defaults = Self.options(settings)
+        // These two settings are Go bools with omitempty. Full config already
+        // includes built-in defaults, so an absent value means false.
+        defaults["term:commandcomposer"] = settings["term:commandcomposer"] as? Bool ?? false
+        defaults["app:rightclickpaste"] = settings["app:rightclickpaste"] as? Bool ?? false
+        defaults["commandai:inline"] = settings["commandai:inline"]
+        self.defaults = defaults
+        // Never pass SSH credentials or connection environment variables to a view.
+        connections = (config["connections"] as? ToolData ?? [:]).compactMapValues {
+            guard let map = $0 as? ToolData else { return nil }
+            let options = Self.options(map)
+            return options.isEmpty ? nil : options
+        }
+    }
+
+    private static func options(_ data: ToolData) -> ToolData {
+        data.filter { key, value in key.hasPrefix("term:") && !(value is NSNull) }
+    }
+
+    func resolve(_ meta: ToolData) -> ToolData {
+        var values = defaults
+        let remote = connections[meta["connection"] as? String ?? ""]
+        if let remote { values.merge(remote) { _, new in new } }
+        values.merge(Self.options(meta)) { _, new in new }
+        // The desktop composer treats a global or host opt-out as a veto.
+        if defaults["term:commandcomposer"] as? Bool == false || remote?["term:commandcomposer"] as? Bool == false {
+            values["term:commandcomposer"] = false
+        }
+        return values
+    }
+}
+
 @MainActor
 final class WorkspaceManager: NSObject, NSWindowDelegate {
     static private(set) var settings: [String: Any] = [:]
     static private(set) var themes: [String: Any] = [:]
+    static private(set) var preferences = TerminalPreferences([:])
+
+    private static func loadConfig(_ config: ToolData) {
+        settings = config["settings"] as? ToolData ?? [:]
+        themes = config["termthemes"] as? ToolData ?? [:]
+        preferences = TerminalPreferences(config)
+    }
     let client: WaveClient
     private(set) var windows: [String: WorkspaceWindow] = [:]
     private(set) var tabs: [String: WorkspaceTab] = [:]
@@ -57,8 +102,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
 
     func start(tabCount: Int = 1) async throws {
         let config = try await client.rpc("getfullconfig", NSNull()) as? [String: Any]
-        Self.settings = config?["settings"] as? [String: Any] ?? [:]
-        Self.themes = config?["termthemes"] as? [String: Any] ?? [:]
+        Self.loadConfig(config ?? [:])
         applyAppearance()
         client.handleRequest = { [weak self] command, data, route in
             guard let self else { throw WorkspaceManager.failure("Workspace is closed") }
@@ -79,8 +123,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         observers = [
             client.observe("config") { [weak self] event in
                 guard let config = (event["data"] as? [String: Any])?["fullconfig"] as? [String: Any] else { return }
-                Self.settings = config["settings"] as? [String: Any] ?? [:]
-                Self.themes = config["termthemes"] as? [String: Any] ?? [:]
+                Self.loadConfig(config)
                 self?.applySettings()
             },
             client.observe("waveobj:update") { [weak self] event in
@@ -106,7 +149,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
             throw Self.failure("Missing window or workspace identifier")
         }
         let window = WorkspaceWindow(id: id, workspaceID: workspaceID, state: state)
-        window.host.hidesBar = Self.settings["app:hidetabbar"] as? Bool ?? false
+        window.host.configure(Self.settings)
         windows[id] = window
         window.host.action = { [weak self, weak window] name, value in
             guard let self, let window else { return }
@@ -297,7 +340,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
             terminal.openLink = { [weak self, weak tab] text in
                 guard let self, let pane = tab?.panes[id] else { return }
                 ToolContext(client: self.client, terminal: pane.terminal, block: pane.object, open: open)
-                    .openTarget(text, forward: Self.settings["term:forwardoffer"] as? Bool != false)
+                    .openTarget(text, forward: Self.preferences.resolve(pane.meta)["term:forwardoffer"] as? Bool != false)
             }
             terminal.titleChanged = { [weak self, weak tab] in
                 if let self, let tab, let window = self.window(for: tab.workspaceID) { self.updateTitles(window) }
@@ -321,12 +364,12 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         if pane.terminal != nil, item["subblockids"] != nil { enqueue { await self.reconcileApps(pane) } }
     }
 
-    func fontSize(_ meta: [String: Any]) -> Double {
-        meta["term:fontsize"] as? Double ?? Self.settings["term:fontsize"] as? Double ?? 14
+    func inheritedFontSize(_ meta: ToolData) -> Double {
+        Self.preferences.resolve(["connection": meta["connection"] ?? ""])["term:fontsize"] as? Double ?? 14
     }
 
     private func configure(_ terminal: TerminalView, meta: [String: Any]) {
-        terminal.configure(settings: Self.settings.merging(meta) { _, value in value }, themes: Self.themes)
+        terminal.configure(settings: Self.preferences.resolve(meta), themes: Self.themes)
     }
 
     func update(_ pane: BlockPane, object: [String: Any]) {
@@ -342,6 +385,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
     }
 
     private func applyAppearance() {
+        WorkspaceHost.setIcon(Self.settings)
         switch Self.settings["app:theme"] as? String {
         case "light": NSApp.appearance = NSAppearance(named: .aqua)
         case "system": NSApp.appearance = nil
@@ -351,7 +395,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
 
     private func applySettings() {
         applyAppearance()
-        for window in windows.values { window.host.hidesBar = Self.settings["app:hidetabbar"] as? Bool ?? false }
+        for window in windows.values { window.host.configure(Self.settings) }
         for tab in tabs.values {
             for pane in tab.panes.values { update(pane, object: pane.object) }
         }
@@ -381,7 +425,8 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
     }
 
     func confirmClosing(_ panes: [BlockPane], title: String, key: String, always: Bool = false) -> Bool {
-        guard Self.settings[key] as? Bool != false else { return true }
+        // window:confirmclose and tab:confirmclose are omitted when false.
+        guard Self.settings[key] as? Bool ?? (key == "app:confirmquit") else { return true }
         let busy = panes.filter {
             guard let grid = $0.terminal?.currentGrid(), grid.exit == nil else { return false }
             return grid.altscreen || grid.latest?.running == true
@@ -427,18 +472,38 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard let window = sender as? WorkspaceWindow else { return true }
-        if windows.count == 1 {
+        if windows.count == 1, Self.settings["window:savelastwindow"] as? Bool == true {
             quittingLastWindow = true
             NSApp.terminate(nil)
             quittingLastWindow = false
             return false
         }
         enqueue {
+            guard self.windows[window.id] != nil else { return }
+            let ws = try await self.object("workspace:" + window.workspaceID)
+            let saved = (ws["name"] as? String)?.isEmpty == false && (ws["icon"] as? String)?.isEmpty == false
+            var warnings = [String]()
+            if !saved {
+                if Self.settings["window:confirmclose"] as? Bool == true, window.tabIDs.count > 1 {
+                    warnings.append("Closing this window will delete its unsaved tabs.")
+                }
+                let count = try await self.client.rpc("durablejobcount", ["workspaceid": window.workspaceID]) as? Int ?? 0
+                if count > 0 {
+                    warnings.append("This will stop \(count) durable SSH \(count == 1 ? "session" : "sessions") and their programs.")
+                }
+            }
             let panes = self.tabs.values.filter { $0.workspaceID == window.workspaceID }.flatMap { $0.panes.values }
-            guard self.confirmClosing(panes, title: "Close this window?", key: "window:confirmclose"),
-                  self.canClose(workspace: window.workspaceID) else { return }
+            let confirmed = warnings.isEmpty
+                ? self.confirmClosing(panes, title: "Close this window?", key: "window:confirmclose")
+                : confirmAction("Close this window?", warnings.joined(separator: "\n\n"))
+            guard confirmed, self.canClose(workspace: window.workspaceID) else { return }
             _ = try await self.client.service("window", "CloseWindow", [window.id, true])
             self.remove(window)
+            if self.windows.isEmpty {
+                // A floating tool window can prevent AppKit's last-window callback.
+                // Schedule termination outside this queue so stop() can await it.
+                NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+            }
         }
         return false
     }

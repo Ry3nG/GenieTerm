@@ -278,7 +278,7 @@ final class NativeFileStore {
         }
     }
 
-    private func readRange(_ file: FileLocation, offset: Int64, size: Int) async throws -> Data {
+    func readRange(_ file: FileLocation, offset: Int64, size: Int) async throws -> Data {
         if file.local { return try await LocalFiles.read(file, limit: size, offset: offset) }
         let request: [String: Any] = ["info": ["path": file.uri], "at": ["offset": offset, "size": Int64(size)]]
         guard let result = try await client.rpc("fileread", request) as? [String: Any],
@@ -290,18 +290,32 @@ final class NativeFileStore {
     }
 
     func page(_ entry: FileEntry, index: Int64) async throws -> String? {
+        try await textPage(entry, index: index)?.text
+    }
+
+    static func utf8Text(_ data: Data) -> String? {
+        guard !data.contains(0), let text = String(data: data, encoding: .utf8) else { return nil }
+        // Foundation consumes a leading BOM. Keep it so search offsets and
+        // subsequent edits refer to the exact bytes read from the file.
+        return data.starts(with: [0xef, 0xbb, 0xbf]) ? String(decoding: data, as: UTF8.self) : text
+    }
+
+    // A search can extend the visible text just far enough to show a whole match.
+    func textPage(_ entry: FileEntry, index: Int64, through matchEnd: Int64 = 0) async throws -> (text: String, offset: Int64)? {
         guard index >= 0 && index <= (entry.size - 1) / Self.pageSize else { throw FileProblem("Invalid page.") }
         let offset = index * Self.pageSize
         // The page containing a UTF-8 scalar's first byte owns all its continuation bytes.
-        let count = Int(min(entry.size - offset, Self.pageSize + 3))
+        let size = min(2 * Self.pageSize, max(Self.pageSize, matchEnd - offset))
+        let count = Int(min(entry.size - offset, size + 3))
         let bytes = try await readRange(entry.location, offset: offset, size: count)
         guard bytes.count == count else { throw FileConflict() }
         var start = 0
-        var end = min(Int(Self.pageSize), count)
+        var end = min(Int(size), count)
         while offset > 0 && start < min(end, 3) && bytes[start] & 0xc0 == 0x80 { start += 1 }
         while end < count && bytes[end] & 0xc0 == 0x80 { end += 1 }
         let slice = bytes[start..<end]
-        return slice.contains(0) ? nil : String(data: slice, encoding: .utf8)
+        guard let text = Self.utf8Text(slice) else { return nil }
+        return (text, offset + Int64(start))
     }
 
     func read(_ entry: FileEntry) async throws -> Data {

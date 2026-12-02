@@ -54,6 +54,7 @@ xcrun swiftc -O -whole-module-optimization -target "$arch-apple-macosx$MACOSX_DE
     -framework Security -Xlinker -dead_strip -o "$app/Contents/MacOS/GenieTerm Native"
 cp native/macos/Info.plist "$app/Contents/Info.plist"
 cp build/icon.icns "$app/Contents/Resources/GenieTerm.icns"
+cp frontend/app/asset/genieterm-logo-{black,white}.png "$app/Contents/Resources/"
 cp LICENSE NOTICE ACKNOWLEDGEMENTS.md "$app/Contents/Resources/"
 node native/build-commands.mjs "$app/Contents/Resources"
 node native/build-vdom.mjs "$app/Contents/Resources"
