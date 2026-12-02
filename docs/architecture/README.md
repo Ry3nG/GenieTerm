@@ -83,5 +83,6 @@ The Electron main process owns `command-history.json` under the data directory. 
 - Settings and adding a config key: [Configuration](config.md).
 - Shell markers and semantic command history: [Shell integration](shell-integration.md).
 - Renderer caching and durable output invariants: [Performance](performance.md).
+- Build instructions, feature coverage and measurements for the [native macOS workspace](native-terminal.md).
 - Engines, privacy and the risk classifier behind Command AI: [Command AI](command-ai.md).
 - Welcome, Quick Start and one-time tips: [Onboarding](onboarding.md).
