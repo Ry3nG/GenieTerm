@@ -95,3 +95,16 @@ Each run launches a fresh app and an isolated zsh configuration. Only the active
 - **Key to visible frame** starts when a synthetic digit is posted to the target app and ends at the WindowServer timestamp of the frame that first shows the foreground application's response. The probe checks 25 color changes per run. This includes terminal input, shell PTY I/O and application painting. Physical keyboard and monitor latencies are outside this measurement.
 
 Output processing includes persistent server storage in both apps. This measures the combined effect of the native shell and engine. Terminal-only memory excludes on-demand code editing, browsing, VDOM, and model-provider workloads.
+
+## Preview build 4 against 1.7.4
+
+The installed builds ran on the same M3 Pro Mac with macOS 26.5, 14-point terminal text and fresh profiles. The results below are medians of three valid launches per app and tab count. The driver requested 1050 × 708 points and used `--keep-position`. Active grids were 114 × 32 in Preview and 129 × 39 in 1.7.4. One single-tab Preview launch exited normally before sampling and was repeated. All 60 measured output batches received replies.
+
+| Tabs | Build | Idle MiB | Processing time per 200,000 lines (ms) | CPU time per million lines (s) |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | 1.7.4 | 370.1 | 66.2 | 0.704 |
+| 1 | 1.8 Preview | 71.3 | 26.3 | 0.237 |
+| 10 | 1.7.4 | 522.1 | 75.6 | 0.784 |
+| 10 | 1.8 Preview | 80.7 | 28.0 | 0.244 |
+
+This comparison covers the entire switch from Electron and xterm.js to the AppKit workspace and the Rust terminal. It cannot attribute savings to one component or predict memory usage with web panes open. The timing ends at the cursor reply. It excludes time to present the last frame and does not measure typing latency.

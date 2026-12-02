@@ -27,15 +27,25 @@ func testWaveImport(client: WaveClient) async throws {
     let windowID = (original["windowids"] as! [String])[0]
     let window = try await source.service("window", "GetWindow", [windowID]) as! [String: Any]
     let tab = try await source.service("workspace", "CreateTab", [window["workspaceid"]!, "Transfer", true]) as! String
-    let ref = try await source.rpc("createblock", ["tabid": tab, "blockdef": ["meta": ["view": "term", "controller": "shell"]]]) as! String
+    // Give the source a real, completed PTY command. Stopping a server on
+    // the first byte of output can hang up zsh during its startup scripts.
+    let commandMeta: [String: Any] = ["view": "term", "controller": "cmd", "cmd": "/bin/echo",
+                               "cmd:shell": false, "cmd:args": ["transferred", "terminal"], "cmd:runonstart": true]
+    let ref = try await source.rpc("createblock", ["tabid": tab, "blockdef": ["meta": commandMeta]]) as! String
     let id = String(ref.dropFirst(6))
     _ = try await source.rpc("controllerresync", ["tabid": tab, "blockid": id])
-    for _ in 0..<100 {
-        if try await source.terminalFile(id, offset: 0).size > 0 { break }
+    let text = Data("transferred terminal".utf8)
+    var completed = false
+    for _ in 0..<200 {
+        let status = try await source.service("block", "GetControllerStatus", [id]) as? [String: Any]
+        if status?["shellprocstatus"] as? String == "done",
+           try await source.terminalFile(id, offset: 0).bytes.range(of: text) != nil {
+            completed = true
+            break
+        }
         try await Task.sleep(nanoseconds: 50_000_000)
     }
-    let text = Data("\r\ntransferred terminal\r\n".utf8)
-    _ = try await source.rpc("controllerappendoutput", ["blockid": id, "data64": text.base64EncodedString()])
+    guard completed else { throw WaveError("Source command did not finish before import.") }
     source.stop()
     let dbPath = source.dataDirectory.appendingPathComponent("db/waveterm.db")
     var db: OpaquePointer?

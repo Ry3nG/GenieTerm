@@ -248,6 +248,7 @@ func testWorkspace(client: WaveClient) async throws {
         try await wait("external layout WPS event") {
             restored.active?.focusedPane?.id == String(external.dropFirst(6)) && restored.active?.panes.count == 2
         }
+        try await wait("external shell prompt") { restored.active?.focusedPane?.terminal?.screen?.atprompt == true }
         try await mutate { try await manager.perform("close-block", in: restored) }
         try await mutate { try await testConnectionSwitch(manager, window: restored) }
         try await testVDOMContexts(manager, window: restored)
