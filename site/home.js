@@ -57,16 +57,6 @@ Video.addEventListener("ended", () => {
     Video.controls = false;
     Play.hidden = false;
 });
-function githubUrl(value, pathPrefix) {
-    try {
-        const url = new URL(value);
-        return url.protocol === "https:" && url.hostname === "github.com" && url.pathname.startsWith(pathPrefix)
-            ? url.href
-            : null;
-    } catch {
-        return null;
-    }
-}
 async function loadRelease() {
     const fallbackVersion = $("[data-version]").textContent.trim();
     const controller = new AbortController();
@@ -79,25 +69,31 @@ async function loadRelease() {
         if (!response.ok) throw new Error("Release unavailable");
         const release = await response.json();
         if (
-            !/^v?\d+\.\d+\.\d+$/.test(release.tag_name) ||
+            !/^v\d+\.\d+\.\d+$/.test(release.tag_name) ||
             release.draft ||
             release.prerelease ||
             !Array.isArray(release.assets)
         )
             throw new Error("No stable release");
-        const releaseUrl = githubUrl(release.html_url, "/Ry3nG/GenieTerm/releases/tag/");
-        if (!releaseUrl) throw new Error("Invalid release URL");
-        $("[data-version]").textContent = release.tag_name;
-        $(".release-link").href = releaseUrl;
-        for (const link of $$("[data-asset]")) {
-            const asset = release.assets.find((item) => new RegExp(link.dataset.asset, "i").test(item.name));
-            const url = asset && githubUrl(asset.browser_download_url, "/Ry3nG/GenieTerm/releases/download/");
-            if (url) link.href = url;
-        }
-        $("[data-release-status]").textContent = "Stable downloads: " + release.tag_name;
+        const root = "https://github.com/Ry3nG/GenieTerm/releases";
+        const tag = release.tag_name;
+        if (release.html_url !== `${root}/tag/${tag}`) throw new Error("Invalid release URL");
+        // A partial release must not mix installers from different versions.
+        const downloads = $$("[data-asset]").map((link) => {
+            const name = link.href.split("/").pop().replace(fallbackVersion.slice(1), tag.slice(1));
+            const url = `${root}/download/${tag}/${name}`;
+            if (!release.assets.some((item) => item.name === name && item.browser_download_url === url)) {
+                throw new Error("Missing download");
+            }
+            return { link, url };
+        });
+        $("[data-version]").textContent = tag;
+        $(".release-link").href = release.html_url;
+        for (const { link, url } of downloads) link.href = url;
+        $("[data-release-status]").textContent = "Stable downloads for " + release.tag_name;
     } catch {
         $("[data-release-status]").textContent =
-            "Stable downloads: " + fallbackVersion + ". Check GitHub Releases for newer versions.";
+            "Stable downloads for " + fallbackVersion + ". Check GitHub Releases for newer versions.";
     } finally {
         clearTimeout(timeout);
     }

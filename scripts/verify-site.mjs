@@ -13,6 +13,7 @@ function releaseFixture(version) {
     draft: false,
     prerelease: false,
     assets: [
+      ["native-darwin-arm64", "zip"],
       ["darwin-arm64", "dmg"],
       ["darwin-x64", "dmg"],
       ["linux-x64", "AppImage"],
@@ -168,10 +169,15 @@ try {
     await page.keyboard.press("ArrowRight");
     assert.equal(await page.locator("[role=tab][aria-selected=true]").getAttribute("data-view"), "files");
     assert.equal(await page.locator("#contribute a").count(), 2);
-    assert.equal(await page.locator("[data-asset]").count(), 8);
+    assert.equal(await page.locator("[data-asset]").count(), 9);
     assert.equal(await page.getByRole("link", { name: "Installer ↓", exact: true }).count(), 1);
     assert.equal(await page.getByRole("link", { name: "ZIP ↓", exact: true }).count(), 1);
     await verifyDownloadLinks(page, ReleaseVersion);
+    const details = page.locator(".mac-import summary");
+    await details.click();
+    assert.equal(await page.getByText("Unzip the app", { exact: false }).isVisible(), true);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await details.click();
     await page.locator("#download").screenshot({ path: Output + "/" + name + "-downloads.png" });
     console.log(
       name +
@@ -184,7 +190,7 @@ try {
   await page.goto(Url);
   assert.equal(await page.locator("[data-film]").evaluate((v) => v.controls), true);
   assert.equal(await page.locator(".fallback-interface").isVisible(), true);
-  assert.equal(await page.locator(`[data-asset][href*="/v${ReleaseVersion}/"]`).count(), 8);
+  assert.equal(await page.locator(`[data-asset][href*="/v${ReleaseVersion}/"]`).count(), 9);
   await verifyDownloadLinks(page, ReleaseVersion);
   assert.equal(await page.locator("[role=tab]:enabled").count(), 0);
   await nojs.close();
@@ -193,9 +199,20 @@ try {
   const p = await offline.newPage();
   await p.goto(Url);
   await p.waitForFunction(() => document.querySelector("[data-release-status]").textContent.includes("Check GitHub"));
-  assert.equal(await p.locator(`[data-asset][href*="/v${ReleaseVersion}/"]`).count(), 8);
+  assert.equal(await p.locator(`[data-asset][href*="/v${ReleaseVersion}/"]`).count(), 9);
   await verifyDownloadLinks(p, ReleaseVersion);
   await offline.close();
+  const partial = await Browser.newContext();
+  const incomplete = releaseFixture("99.0.0");
+  incomplete.assets.shift();
+  await partial.route(ReleaseApiUrl, (route) => route.fulfill({ json: incomplete }));
+  const partialPage = await partial.newPage();
+  await partialPage.goto(Url);
+  await partialPage.waitForFunction(() =>
+    document.querySelector("[data-release-status]").textContent.includes("Check GitHub")
+  );
+  await verifyDownloadLinks(partialPage, ReleaseVersion);
+  await partial.close();
   const updated = await Browser.newContext();
   await mockRelease(updated, "99.0.0");
   const updatedPage = await updated.newPage();
@@ -204,7 +221,7 @@ try {
   await verifyDownloadLinks(updatedPage, "99.0.0");
   await updated.close();
   assert.deepEqual(Errors, []);
-  console.log("No-JavaScript, release API fallbacks and eight-asset release updates passed; no page or asset errors");
+  console.log("No-JavaScript, release API fallbacks and nine-asset release updates passed; no page or asset errors");
 } finally {
   await Browser.close();
 }

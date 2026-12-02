@@ -6,7 +6,7 @@
     <title>GenieTerm — Remote workspace</title>
     <meta
       name="description"
-      content="An open-source terminal with durable SSH sessions, remote files, host tools and Command AI. Switch machines from the tab bar and fix failed commands right in the terminal."
+      content="An open-source terminal with durable SSH sessions, remote files, host tools and Command AI. Available on Mac, Linux and Windows, with a native Rust terminal for Apple silicon."
     />
     <meta name="theme-color" content="#101010" />
     <meta property="og:title" content="GenieTerm — Remote workspace" />
@@ -188,29 +188,55 @@
       <section class="downloads wrap" id="download" aria-labelledby="download-title">
         <div class="download-heading">
           <h2 id="download-title">Get GenieTerm.</h2>
-          <a class="release-link" href="https://github.com/Ry3nG/GenieTerm/releases/tag/v1.7.4"
-            ><span data-version>v1.7.4</span> ↗</a
+          <a class="release-link" href="https://github.com/Ry3nG/GenieTerm/releases/tag/v1.8.0"
+            ><span data-version>v1.8.0</span> ↗</a
           >
         </div>
         <p class="download-summary">
-          Switch SSH connections, browse files and find past commands from the tab bar. GenieTerm processes large logs
-          faster and uses less memory to preview CSV files.
+          On Apple silicon, GenieTerm Native uses less memory for terminal sessions. Desktop updates keep your current
+          app and workspace.
         </p>
         <div class="download-grid">
           <div class="platform">
-            <h3>macOS</h3>
-            <div class="download-links">
+            <h3>macOS 13+</h3>
+            <div class="download-links mac-links">
+              <span>Native</span>
+              <a
+                data-asset="native-darwin-arm64.*\.zip$"
+                aria-label="Apple silicon ZIP for GenieTerm Native"
+                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.0/GenieTerm-native-darwin-arm64-1.8.0.zip"
+                >Apple silicon ZIP ↓</a
+              >
+              <span>Desktop</span>
               <a
                 data-asset="darwin-arm64.*\.dmg$"
-                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.7.4/GenieTerm-darwin-arm64-1.7.4.dmg"
-                >Apple silicon ↓</a
+                aria-label="Apple silicon DMG for GenieTerm Desktop"
+                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.0/GenieTerm-darwin-arm64-1.8.0.dmg"
+                >Apple silicon DMG ↓</a
               >
               <a
                 data-asset="darwin-x64.*\.dmg$"
-                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.7.4/GenieTerm-darwin-x64-1.7.4.dmg"
-                >Intel ↓</a
+                aria-label="Intel DMG for GenieTerm Desktop"
+                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.0/GenieTerm-darwin-x64-1.8.0.dmg"
+                >Intel DMG ↓</a
               >
             </div>
+            <p class="platform-note">
+              Both Mac apps use ad-hoc signing without Apple notarization. Native checks for updates and verifies each
+              download. You install updates manually.
+            </p>
+            <details class="mac-import">
+              <summary>Move to GenieTerm Native</summary>
+              <p>
+                Unzip the app and move it to Applications. Quit Desktop before opening Native to copy your workspaces,
+                settings and history. Desktop keeps the original. Shells start fresh and you’ll need to re-enter
+                credentials.
+              </p>
+              <p>Already using Preview? Quit it first. Native opens your existing profile.</p>
+              <a href="https://github.com/Ry3nG/GenieTerm/blob/main/docs/architecture/native-terminal.md"
+                >Features, performance and limits ↗</a
+              >
+            </details>
           </div>
           <div class="platform">
             <h3>Linux</h3>
@@ -218,21 +244,21 @@
               <span>x64</span
               ><a
                 data-asset="linux-x64.*\.AppImage$"
-                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.7.4/GenieTerm-linux-x64-1.7.4.AppImage"
+                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.0/GenieTerm-linux-x64-1.8.0.AppImage"
                 >AppImage ↓</a
               ><a
                 data-asset="linux-x64.*\.deb$"
-                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.7.4/GenieTerm-linux-x64-1.7.4.deb"
+                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.0/GenieTerm-linux-x64-1.8.0.deb"
                 >.deb ↓</a
               >
               <span>arm64</span
               ><a
                 data-asset="linux-arm64.*\.AppImage$"
-                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.7.4/GenieTerm-linux-arm64-1.7.4.AppImage"
+                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.0/GenieTerm-linux-arm64-1.8.0.AppImage"
                 >AppImage ↓</a
               ><a
                 data-asset="linux-arm64.*\.deb$"
-                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.7.4/GenieTerm-linux-arm64-1.7.4.deb"
+                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.0/GenieTerm-linux-arm64-1.8.0.deb"
                 >.deb ↓</a
               >
             </div>
@@ -242,11 +268,11 @@
             <div class="download-links">
               <a
                 data-asset="win32-x64.*\.exe$"
-                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.7.4/GenieTerm-win32-x64-1.7.4.exe"
+                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.0/GenieTerm-win32-x64-1.8.0.exe"
                 >Installer ↓</a
               ><a
                 data-asset="win32-x64.*\.zip$"
-                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.7.4/GenieTerm-win32-x64-1.7.4.zip"
+                href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.0/GenieTerm-win32-x64-1.8.0.zip"
                 >ZIP ↓</a
               >
             </div>
@@ -257,7 +283,7 @@
           <span>Free · Apache-2.0 · No account</span
           ><a href="https://github.com/Ry3nG/GenieTerm#install">Installation notes ↗</a>
         </div>
-        <p class="sr-only" data-release-status role="status">Stable downloads: v1.7.4.</p>
+        <p class="sr-only" data-release-status role="status">Stable downloads for v1.8.0.</p>
       </section>
     </main>
     <footer class="wrap">

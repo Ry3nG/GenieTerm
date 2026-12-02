@@ -328,21 +328,21 @@ button:focus-visible,
 }
 .download-grid {
     display: grid;
-    grid-template-columns: 1fr 1.4fr 0.8fr;
+    grid-template-columns: 1.35fr 1fr 0.8fr;
     gap: 30px;
 }
 .platform h3 {
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 500;
     margin-bottom: 13px;
 }
 .platform h3 span {
-    font-size: 9px;
+    font-size: 11px;
     color: var(--muted);
     margin-left: 5px;
 }
 .platform a {
-    font-size: 11px;
+    font-size: 13px;
     color: #c1c0ba;
     text-decoration: underline;
     text-underline-offset: 5px;
@@ -359,19 +359,42 @@ button:focus-visible,
     gap: 18px;
     flex-wrap: wrap;
 }
+.download-links a {
+    padding-block: 3px;
+}
+.mac-links {
+    display: grid;
+    grid-template-columns: repeat(3, max-content);
+    gap: 6px 13px;
+}
+.mac-links a:first-of-type {
+    grid-column: 2 / -1;
+    justify-self: start;
+}
+.mac-import {
+    margin-top: 8px;
+    font-size: 13px;
+}
+.mac-import summary {
+    cursor: pointer;
+}
+.mac-import p {
+    margin: 8px 0;
+    color: var(--muted);
+}
 .platform:nth-child(2) .download-links {
     display: grid;
     grid-template-columns: 38px max-content max-content;
-    gap: 9px 18px;
+    gap: 6px 13px;
 }
 .download-links > span {
-    font-size: 9px;
+    font-size: 11px;
     color: var(--muted);
     align-self: center;
 }
 .platform-note {
     margin-top: 12px;
-    font-size: 10px;
+    font-size: 12px;
     line-height: 1.6;
     color: var(--muted);
 }
