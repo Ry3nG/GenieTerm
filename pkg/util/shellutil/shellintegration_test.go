@@ -219,7 +219,6 @@ func startSiSession(t *testing.T, env []string, name string, args ...string) *si
 		for {
 			nr, err := ptmx.Read(rbuf)
 			if nr > 0 {
-				s.appendOutput(rbuf[:nr])
 				cursorQuery = append(cursorQuery, rbuf[:nr]...)
 				if bytes.Contains(cursorQuery, []byte("\x1b[6n")) {
 					ptmx.Write([]byte("\x1b[1;1R"))
@@ -228,6 +227,8 @@ func startSiSession(t *testing.T, env []string, name string, args ...string) *si
 					ptmx.Write([]byte("\x1b[?1;2c"))
 				}
 				cursorQuery = append(cursorQuery[:0], cursorQuery[max(0, len(cursorQuery)-3):]...)
+				// Waiters may send keys as soon as the prompt becomes visible. Answer queries first.
+				s.appendOutput(rbuf[:nr])
 			}
 			if err != nil {
 				return
@@ -454,16 +455,23 @@ func TestPromptReplacementKeymaps(t *testing.T) {
 				prefix := "echo should-not-run"
 				if strings.HasPrefix(mode, "vi-command") {
 					if shell == "fish" {
-						// ESC followed immediately by h is fish's Alt-h help shortcut, not two vi keys.
+						waitMode := func(start int, mode string) {
+							t.Helper()
+							deadline := time.Now().Add(15 * time.Second)
+							for !bytes.Contains(session.output()[start:], []byte("GT_MODE_"+mode)) {
+								if time.Now().After(deadline) {
+									t.Fatalf("fish did not enter %s mode; output: %q", mode, session.output())
+								}
+								time.Sleep(10 * time.Millisecond)
+							}
+						}
+						// Fish queries the cursor after OSC 16162;A. Sending ESC before the
+						// mode prompt can combine it with the cursor reply as an Alt chord.
+						waitMode(0, "insert")
 						before := len(session.output())
 						session.ptmx.Write([]byte(prefix + "\x1b"))
-						deadline := time.Now().Add(15 * time.Second)
-						for !bytes.Contains(session.output()[before:], []byte("GT_MODE_default")) {
-							if time.Now().After(deadline) {
-								t.Fatalf("fish did not enter vi command mode; output: %q", session.output())
-							}
-							time.Sleep(10 * time.Millisecond)
-						}
+						// ESC followed immediately by h is fish's Alt-h help shortcut, not two vi keys.
+						waitMode(before, "default")
 						prefix = "h"
 					} else {
 						prefix += "\x1bh"
