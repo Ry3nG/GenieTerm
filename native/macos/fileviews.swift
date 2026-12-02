@@ -154,6 +154,7 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
     private var backButton: NSButton!
     private var nextButton: NSButton!
     private var reloadButton: NSButton!
+    private var failedURL: URL?
     private var locationObservation: NSKeyValueObservation?
     private var downloads = Set<WKDownload>()
 
@@ -171,6 +172,10 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
         address.action = #selector(go)
         toolbar.addArrangedSubview(address)
         addButton("arrow.up.forward.app", "Open in browser", #selector(external))
+        let retry = NSButton(title: "Retry", target: self, action: #selector(reload))
+        retry.controlSize = .small
+        retry.setAccessibilityLabel("Retry loading this page")
+        footer.addArrangedSubview(retry)
         toolbar.isHidden = meta["web:hidenav"] as? Bool == true
         footer.isHidden = true
         show(web)
@@ -216,7 +221,10 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
     private func updateButtons() {
         backButton.isEnabled = web.canGoBack
         nextButton.isEnabled = web.canGoForward
-        reloadButton.image = NSImage(systemSymbolName: web.isLoading ? "xmark" : "arrow.clockwise", accessibilityDescription: nil)
+        let buttonTitle = web.isLoading ? "Stop loading" : "Reload page"
+        reloadButton.image = NSImage(systemSymbolName: web.isLoading ? "xmark" : "arrow.clockwise", accessibilityDescription: buttonTitle)
+        reloadButton.toolTip = buttonTitle
+        reloadButton.setAccessibilityLabel(buttonTitle)
     }
 
     private func updateLocation() {
@@ -232,6 +240,7 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
     @objc private func go() { load(address.stringValue); window?.makeFirstResponder(web) }
     @objc private func reload() {
         if web.isLoading { web.stopLoading() }
+        else if let failedURL { load(failedURL.absoluteString) }
         else if web.url == nil { load(address.stringValue) }
         else { web.reload() }
     }
@@ -253,15 +262,25 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        failedURL = nil
         footer.isHidden = true
         updateButtons()
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { updateLocation() }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard !disposed else { return }
+        failedURL = nil
+        updateButtons()
+        footer.isHidden = false
+        message("The web page stopped responding. Retry to reload it.", error: true)
+    }
     private func failed(_ error: Error) {
         updateButtons()
-        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        guard !disposed, (error as NSError).code != NSURLErrorCancelled else { return }
+        if let url = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+           ["https", "http", "file"].contains(url.scheme?.lowercased() ?? "") { failedURL = url }
         footer.isHidden = false
         message(error.localizedDescription, error: true)
     }

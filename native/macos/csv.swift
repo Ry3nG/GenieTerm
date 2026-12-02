@@ -28,7 +28,7 @@ private final class CSVStore: @unchecked Sendable {
     }
 }
 
-final class NativeCSVView: NSScrollView, NSTableViewDataSource {
+final class NativeCSVView: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     private let store: CSVStore
     private let table = NSTableView()
     private var order: [UInt32]?
@@ -48,12 +48,15 @@ final class NativeCSVView: NSScrollView, NSTableViewDataSource {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(String(index)))
             let name = store.firstRow == 1 ? store.field(0, index) : ""
             column.title = name.isEmpty ? "Column \(index + 1)" : String(name.prefix(128))
-            column.width = 138
+            column.headerToolTip = column.title + " · Click to sort"
+            column.width = min(320, max(138, ceil(column.headerCell.cellSize.width) + 22))
             column.isEditable = false
             column.sortDescriptorPrototype = NSSortDescriptor(key: String(index), ascending: true)
             table.addTableColumn(column)
         }
         table.dataSource = self
+        table.delegate = self
+        table.setAccessibilityLabel("CSV table")
         documentView = table
     }
 
@@ -69,6 +72,12 @@ final class NativeCSVView: NSScrollView, NSTableViewDataSource {
     func tableView(_ tableView: NSTableView, objectValueFor column: NSTableColumn?, row: Int) -> Any? {
         guard let column, (0..<store.count).contains(row) else { return nil }
         return String(value(row, column: column).prefix(512))
+    }
+
+    func tableView(_ tableView: NSTableView, toolTipFor cell: NSCell, rect: NSRectPointer,
+                   tableColumn column: NSTableColumn?, row: Int, mouseLocation: NSPoint) -> String {
+        guard let column, (0..<store.count).contains(row) else { return "" }
+        return String(value(row, column: column).prefix(2048))
     }
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
@@ -89,11 +98,23 @@ final class NativeCSVView: NSScrollView, NSTableViewDataSource {
         }
     }
 
+    // Preserve cell boundaries when pasted into a spreadsheet.
+    static func pastedCell(_ value: String) -> String {
+        guard value.contains("\t") || value.contains(where: \.isNewline) || value.contains("\"") else { return value }
+        return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+
     @objc func copy(_ sender: Any?) {
-        guard !table.selectedRowIndexes.isEmpty else { return }
-        let lines = table.selectedRowIndexes.map { row in
-            table.tableColumns.map { value(row, column: $0) }.joined(separator: "\t")
+        let rows = table.selectedRowIndexes
+        guard let first = rows.first else { return }
+        var text = ""
+        for row in rows {
+            if row != first { text.append("\n") }
+            for (index, column) in table.tableColumns.enumerated() {
+                if index != 0 { text.append("\t") }
+                text.append(Self.pastedCell(value(row, column: column)))
+            }
         }
-        copyToolText(lines.joined(separator: "\n"))
+        copyToolText(text)
     }
 }

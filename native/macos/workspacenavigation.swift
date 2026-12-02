@@ -14,7 +14,7 @@ struct WorkspaceChoice {
 
     // Keep the previous page available to Back when the destination is another tool.
     var opensPage: Bool {
-        ["ssh", "ai", "history", "search", "inspector", "sessions", "palette", "settings",
+        ["ssh", "ai", "fix", "explain", "history", "search", "inspector", "sessions", "palette", "settings",
          "help", "workspaces", "tabs", "widget", "rename-workspace", "rename-tab"].contains(command)
     }
 
@@ -22,7 +22,7 @@ struct WorkspaceChoice {
         let terms = query.split(whereSeparator: \.isWhitespace)
         if terms.isEmpty { return rows }
         return rows.filter { row in
-            let text = row.title + " " + row.group + " " + row.shortcut
+            let text = row.title + " " + row.group + " " + row.shortcut + " " + row.command
             return terms.allSatisfy { text.localizedCaseInsensitiveContains(String($0)) }
         }
     }
@@ -44,7 +44,7 @@ struct WorkspaceChoice {
         Self(group: "Layout", title: "All Tabs", symbol: "rectangle.stack", command: "tabs"),
         Self(group: "Layout", title: "Workspaces", symbol: "square.stack.3d.up", command: "workspaces"),
         ssh, history,
-        Self(group: "Terminal", title: "Command AI", symbol: "sparkles", command: "ai"),
+        Self(group: "Terminal", title: "Command AI", symbol: "sparkles", command: "ai", shortcut: "⇧⌘Space"),
         Self(group: "Terminal", title: "Durable Sessions", symbol: "link", command: "sessions"),
         Self(group: "GenieTerm", title: "Command Palette", symbol: "magnifyingglass", command: "palette", shortcut: "⇧⌘P"),
         Self(group: "GenieTerm", title: "Settings", symbol: "gearshape", command: "settings", shortcut: "⌘,"),
@@ -61,6 +61,7 @@ struct WorkspaceBrowser: View {
     let choose: (String, String) -> Void
     @State private var query = ""
     @State private var selected = 0
+    @State private var opened = false
     @State private var hovered: Int?
 
     private func pick(_ row: WorkspaceChoice) {
@@ -81,7 +82,7 @@ struct WorkspaceBrowser: View {
                     if !rows.isEmpty { selected = (selected + step + rows.count) % rows.count }
                 }, run: {
                     if rows.indices.contains(selected) { pick(rows[selected]) }
-                    else if let create { add(create) }
+                    else if create == "new-workspace" && rows.isEmpty { add("new-workspace") }
                 }, close: close, placeholder: placeholder)
                 .frame(height: 26)
                 if let create {
@@ -93,7 +94,11 @@ struct WorkspaceBrowser: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         if rows.isEmpty {
-                            Text("No matches").padding(10).foregroundStyle(.secondary)
+                            HStack {
+                                Text("No matches").foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Clear search") { query = "" }.buttonStyle(.link)
+                            }.padding(10)
                         }
                         ForEach(rows.indices, id: \.self) { i in
                             if i == 0 || rows[i - 1].group != rows[i].group {
@@ -104,11 +109,26 @@ struct WorkspaceBrowser: View {
                         }
                     }
                 }
-                .onChange(of: query) { _ in selected = 0; reader.scrollTo(0) }
+                .onAppear {
+                    if !opened { selected = defaultIndex(rows); opened = true }
+                    reader.scrollTo(selected)
+                }
+                .onChange(of: query) { _ in
+                    hovered = nil
+                    selected = defaultIndex(rows)
+                    reader.scrollTo(selected)
+                }
                 .onChange(of: selected) { reader.scrollTo($0) }
             }
-            Text("↑ ↓  Choose     ↩  Open").font(.caption).foregroundStyle(.secondary)
+            Text(rows.isEmpty
+                 ? (create == "new-workspace" ? "↩  New Workspace     Esc  Back" : "Esc  Back")
+                 : "↑ ↓  Choose     ↩  Open     Esc  Back").font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    private func defaultIndex(_ rows: [WorkspaceChoice]) -> Int {
+        guard query.isEmpty, create != nil else { return 0 }
+        return rows.firstIndex(where: { $0.current }) ?? 0
     }
 
     private func entry(_ row: WorkspaceChoice, index: Int) -> some View {

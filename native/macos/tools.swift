@@ -32,6 +32,20 @@ struct ToolContext {
     let block: ToolData
     let open: (ToolData) -> Void
 
+    // Resolve the owning block even when it is a Files/Host pane, or a
+    // terminal temporarily replaced by an inline app. The key window may
+    // have changed while a request was in flight.
+    var anchor: NSView? {
+        if let terminal, terminal.window != nil { return terminal }
+        guard !blockID.isEmpty else { return terminal }
+        for case let window as WorkspaceWindow in NSApp.windows {
+            if let pane = window.active?.panes[blockID], pane.window === window,
+               terminal == nil || pane.terminal === terminal {
+                return pane
+            }
+        }
+        return terminal
+    }
     var meta: ToolData { block["meta"] as? ToolData ?? [:] }
     var blockID: String { block["oid"] as? String ?? "" }
     var host: String { blockConnection(block) }
@@ -140,11 +154,13 @@ func showTool(_ action: String, client: WaveClient, terminal: TerminalView?, blo
               open: @escaping (ToolData) -> Void) {
     let ctx = ToolContext(client: client, terminal: terminal, block: block, open: open)
     let panels = ToolPanels.shared
+    let anchor = ctx.anchor
+    guard anchor?.window != nil else { return }
     switch action {
-    case "ssh": panels.show("SSH Connections", size: NSSize(width: 536, height: 520), in: terminal) { Connections(ctx: ctx, close: $0) }
-    case "sessions": panels.show("Durable Sessions", in: terminal) { Sessions(ctx: ctx, close: $0, all: true) }
-    case "settings": panels.show("Settings", size: NSSize(width: 790, height: 610), in: terminal) { NativeSettings(ctx: ctx, close: $0) }
-    case "history": panels.show("Command History", in: terminal) { HistoryPanel(ctx: ctx, close: $0) }
+    case "ssh": panels.show("SSH Connections", size: NSSize(width: 536, height: 520), in: anchor) { Connections(ctx: ctx, close: $0) }
+    case "sessions": panels.show("Durable Sessions", in: anchor) { Sessions(ctx: ctx, close: $0, all: true) }
+    case "settings": panels.show("Settings", size: NSSize(width: 790, height: 610), in: anchor) { NativeSettings(ctx: ctx, close: $0) }
+    case "history": panels.show("Command History", in: anchor) { HistoryPanel(ctx: ctx, close: $0) }
     case "ai", "explain", "fix": showCommandAI(ctx: ctx, mode: action == "ai" ? "compose" : action)
     case "completion": terminal?.suggestions?.request(manual: true)
     case "search":
@@ -155,7 +171,7 @@ func showTool(_ action: String, client: WaveClient, terminal: TerminalView?, blo
     case "inspector":
         if let terminal { showInspector(ctx:ctx,terminal:terminal) }
     case "palette", "help":
-        panels.show(action == "help" ? "Quick Start" : "Command Palette", in: terminal) { ToolPalette(ctx: ctx, close: $0, help: action == "help") }
+        panels.show(action == "help" ? "Quick Start" : "Command Palette", in: anchor) { ToolPalette(ctx: ctx, close: $0, help: action == "help") }
     default: open(["action": action])
     }
 }
@@ -168,7 +184,7 @@ struct FeatureTour: View {
     private static let version = "v1.6.0"
     private static let topics = [
         ("history", "Command History", "Search past commands by text. Select a result to revisit its output or reuse the command at the prompt."),
-        ("output", "Command Output", "Run a command first. Click its marker beside the prompt to search and copy the output independently of the live terminal."),
+        ("output", "Command Output", "Run a command first. Double-click its status marker to search or copy that command’s output. Escape returns you to the prompt."),
         ("host", "Listening Ports", "View the ports on this host. On SSH, forward a service to your Mac and open it in the browser."),
         ("files", "Files", "Browse the shell’s current directory. Open a file to preview or edit it, or transfer it between hosts.")
     ]
@@ -236,10 +252,7 @@ private struct ToolPalette: View {
     let ctx: ToolContext
     let close: () -> Void
     let help: Bool
-    @State private var query = ""
-    @State private var selected = 0
-
-    private var matches: [NSMenuItem] {
+    private var actions: [NSMenuItem] {
         let items = NSApp.mainMenu?.items.flatMap { $0.submenu?.items ?? [] } ?? []
         return items.filter { item in
             let action = item.representedObject as? String ?? ""
@@ -248,8 +261,11 @@ private struct ToolPalette: View {
                        "selectAll:", "performMiniaturize:", "performClose:"].contains(NSStringFromSelector(selector)) else { return false }
             }
             if action == (help ? "help" : "palette") { return false }
-            return query.isEmpty || item.title.localizedCaseInsensitiveContains(query) ||
-                action.localizedCaseInsensitiveContains(query) || shortcut(item).localizedCaseInsensitiveContains(query)
+            if ctx.terminal == nil, ["completion","inspector","reconnect","explain","fix","previous-command",
+                                      "next-command","live-output","font-up","font-down","font-reset"].contains(action) {
+                return false
+            }
+            return true
         }
     }
 
@@ -268,51 +284,41 @@ private struct ToolPalette: View {
         return prefix + (symbols[key] ?? key.uppercased())
     }
 
+    private func choice(_ item: NSMenuItem, index: Int) -> WorkspaceChoice {
+        let action = item.representedObject as? String ?? ""
+        let group = item.menu?.title ?? "GenieTerm"
+        let symbol = WorkspaceChoice.tools.first { $0.command == action }?.symbol ??
+            ["Terminal":"terminal", "Layout":"rectangle.split.2x1", "File":"doc",
+             "Edit":"pencil", "Window":"macwindow", "Help":"questionmark.circle"][group] ?? "command"
+        return WorkspaceChoice(group:group, title:item.title, symbol:symbol, command:action,
+                               value:String(index), shortcut:shortcut(item))
+    }
+
     private func perform(_ item: NSMenuItem) {
-        close()
         if let action = item.representedObject as? String {
-            ctx.open(["action": action, "value": item.tag == 0 ? "" : String(item.tag)])
+            if ["settings","history","ssh","sessions","inspector","ai","fix","explain","help","palette"].contains(action)
+                || (action == "search" && ctx.terminal != nil) {
+                ctx.show(action)
+            } else {
+                close()
+                ctx.open(["action": action, "value": item.tag == 0 ? "" : String(item.tag)])
+            }
         } else if let selector = item.action {
             NSApp.sendAction(selector, to: item.target, from: item)
         }
     }
 
     var body: some View {
-        let rows = matches
-        VStack(alignment: .leading, spacing: 8) {
+        let items = actions
+        let rows = items.enumerated().map { choice($0.element, index:$0.offset) }
+        VStack(alignment: .leading, spacing: 10) {
             if help {
-                Text("Run a command in the terminal. Open a tab with ⌘T or split the current block with ⌘D. Drag a block header to change the layout.")
+                Text("Open a tab with ⌘T or split the current block with ⌘D. Drag a block header to rearrange the layout.")
                 Button("Feature Tour") { close(); ctx.open(["action": "tour"]) }
             }
-            PaletteSearch(query: $query, navigate: { delta in
-                if !rows.isEmpty { selected = (selected + delta + rows.count) % rows.count }
-            }, run: {
-                if rows.indices.contains(selected) { perform(rows[selected]) }
-            }, close: close)
-            .frame(height: 26)
-            .onChange(of: query) { _ in selected = 0 }
-            if rows.isEmpty { Text("No matching actions").foregroundStyle(.secondary) }
-            ScrollViewReader { reader in
-                ScrollView {
-                    VStack(spacing: 1) {
-                        ForEach(rows.indices, id: \.self) { i in
-                            Button { perform(rows[i]) } label: {
-                                HStack {
-                                    Text(rows[i].title)
-                                    Spacer()
-                                    Text(shortcut(rows[i])).foregroundStyle(.secondary)
-                                }
-                                .padding(.horizontal, 9).padding(.vertical, 6)
-                                .background(i == selected ? Color.accentColor.opacity(0.24) : Color.clear)
-                                .cornerRadius(5).contentShape(Rectangle())
-                            }.buttonStyle(.plain).id(i)
-                        }
-                    }
-                }
-                .onChange(of: selected) { reader.scrollTo($0) }
-                .onChange(of: query) { _ in reader.scrollTo(0) }
+            WorkspaceBrowser(entries: rows, placeholder: "Find an action or shortcut", close: close) { _, value in
+                if let index = Int(value), items.indices.contains(index) { perform(items[index]) }
             }
-            Text("↑ ↓ to choose    ↩ to run    Esc to close").font(.caption).foregroundStyle(.secondary)
         }
     }
 }

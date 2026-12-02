@@ -95,7 +95,17 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     private(set) var dirty = false
     private var saving = false
     private var mutating = false
-    private(set) var reading: Task<Void, Never>?
+    private(set) var reading: Task<Void, Never>? {
+        didSet {
+            let label = reading == nil ? "Reload" : "Stop opening"
+            reloadButton?.image = NSImage(systemSymbolName: reading == nil ? "arrow.clockwise" : "xmark", accessibilityDescription: nil)
+            reloadButton?.setAccessibilityLabel(label)
+            reloadButton?.toolTip = label
+        }
+    }
+    private var reloadButton: NSButton?
+    private let retryButton = NSButton(title: "Retry Open", target: nil, action: nil)
+    private var retryOpen: (() -> Void)? { didSet { retryButton.isHidden = retryOpen == nil } }
     private(set) var transfer: Task<Void, Never>?
     private var remaining: ArraySlice<FileLocation> = []
     private var transferTarget: FileLocation?
@@ -128,7 +138,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         backButton = addButton("chevron.left", "Back", #selector(back))
         nextButton = addButton("chevron.right", "Forward", #selector(forward))
         addButton("arrow.up", "Enclosing folder", #selector(up))
-        addButton("arrow.clockwise", "Reload", #selector(reload))
+        reloadButton = addButton("arrow.clockwise", "Reload", #selector(reload))
         toolbar.addArrangedSubview(address)
         address.placeholderString = "Path or genie://connection/path"
         address.action = #selector(go)
@@ -144,6 +154,11 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         transferButton.bezelStyle = .rounded
         transferButton.controlSize = .small
         footer.addArrangedSubview(transferButton)
+        retryButton.target = self
+        retryButton.action = #selector(retryNavigation)
+        retryButton.controlSize = .small
+        retryButton.isHidden = true
+        footer.addArrangedSubview(retryButton)
         for button in [pageBack, pageNext] {
             button.bezelStyle = .rounded
             button.controlSize = .small
@@ -222,12 +237,25 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
 
     @objc private func go() {
         do { navigate(try folder.parse(address.stringValue)) }
-        catch { message(error.localizedDescription, error: true) }
+        catch {
+            retryOpen = nil
+            message(error.localizedDescription, error: true)
+            address.selectText(nil)
+        }
     }
     @objc private func back() { if cursor > 0 { navigate(history[cursor - 1], index: cursor - 1) } }
     @objc private func forward() { if cursor + 1 < history.count { navigate(history[cursor + 1], index: cursor + 1) } }
     @objc private func up() { navigate(location.parent) }
-    @objc private func reload() { navigate(location, edit: editing) }
+    @objc private func retryNavigation() { retryOpen?() }
+    @objc private func reload() {
+        guard let reading else { navigate(location, edit: cursor < 0 ? requestedEdit : editing); return }
+        reading.cancel()
+        self.reading = nil
+        editor?.isEditable = editing
+        address.stringValue = location.display
+        updateButtons()
+        if transfer == nil { message("Opening cancelled") }
+    }
     @objc private func togglePreview() { navigate(location, edit: !editing) }
 
     func navigate(_ target: FileLocation, edit: Bool? = nil, index: Int? = nil, persist: Bool = true) {
@@ -238,6 +266,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
             return
         }
         guard !disposed, mayLeaveEditor() else { address.stringValue = location.display; return }
+        retryOpen = nil
         cancelSearch()
         let edit = edit ?? (codeEditor ? true : nil)
         reading?.cancel()
@@ -266,6 +295,14 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
                 }
                 let text = bytes.flatMap { NativeFileStore.utf8Text($0) }
                 try Task.checkCancellation()
+                // Prepare fallible previews before replacing the current file or history.
+                let ext = (entry.location.path as NSString).pathExtension.lowercased()
+                let formatted = ["md", "markdown", "csv", "svg", "html"].contains(ext)
+                let editText = (edit ?? !formatted) && !entry.readOnly
+                let needsPreview = !entry.directory && page == nil &&
+                    (text == nil || (!editText && ["svg", "html"].contains(ext)))
+                let preview = needsPreview ? try self.makePreview(entry, bytes: bytes) : nil
+                let previous = self.location
                 let focused = self.hasFocus
                 self.endPreview()
                 self.editor = nil
@@ -287,25 +324,30 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
                 }
                 if entry.directory {
                     self.show(self.folderView)
-                    self.filterRows()
+                    self.filterRows(preserveSelection: previous == self.location)
+                    if previous != self.location {
+                        if let row = self.visible.firstIndex(where: { $0.location == previous }) {
+                            self.table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                            self.table.scrollRowToVisible(row)
+                        } else if !self.visible.isEmpty { self.table.scrollRowToVisible(0) }
+                    }
                 } else if let page {
                     self.pageIndex = 0
                     self.showText(page, markdown: false)
+                } else if let preview {
+                    self.original = text == nil ? nil : bytes
+                    self.quickLook = preview.view as? QLPreviewView
+                    self.temporaryPreview = preview.directory
+                    self.show(preview.view)
                 } else if let text {
                     self.original = bytes
-                    let ext = (self.location.path as NSString).pathExtension.lowercased()
-                    let formatted = ["md", "markdown", "csv", "svg", "html"].contains(ext)
-                    self.editing = (edit ?? !formatted) && !entry.readOnly
+                    self.editing = editText
                     if !self.editing && tabular {
                         if let table = NativeCSVView(text: text) { self.show(table) }
                         else { self.showText(text, markdown: false) }
-                    } else if !self.editing && formatted && !["md", "markdown"].contains(ext) {
-                        try self.showPreview(entry, bytes: bytes)
                     } else {
                         self.showText(text, markdown: !self.editing && ["md", "markdown"].contains(ext))
                     }
-                } else {
-                    try self.showPreview(entry, bytes: bytes)
                 }
                 if persist { self.record(["file": self.location.path, "connection": self.location.connection, "edit": self.editing]) }
                 self.reading = nil
@@ -316,8 +358,12 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
                 guard !Task.isCancelled else { return }
                 self.reading = nil
                 self.editor?.isEditable = self.editing
+                self.address.stringValue = self.location.display
+                self.retryOpen = { [weak self] in self?.navigate(target, edit: edit, index: index, persist: persist) }
+                self.retryButton.toolTip = "Retry opening " + target.display
+                self.retryButton.setAccessibilityLabel("Retry opening " + target.name)
                 self.updateButtons()
-                self.message(target.display + " — " + error.localizedDescription, error: true)
+                self.message("Couldn’t open " + target.name + ". " + error.localizedDescription, error: true)
             }
         }
     }
@@ -325,7 +371,9 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     private func describe() {
         guard transfer == nil else { return }
         if current?.directory == true {
-            message("\(visible.count) items" + (codeEditor ? "  ·  Choose a file or enter a new path to edit." : ""))
+            let count = visible.isEmpty ? (entries.isEmpty ? "Empty folder" : "Only hidden items") :
+                "\(visible.count) " + (visible.count == 1 ? "item" : "items")
+            message(count + (codeEditor ? "  ·  Choose a file or enter a new path to edit." : ""))
         }
         else if let pageIndex, let current {
             message("Page \(pageIndex + 1) of \(pageCount)  ·  \(Self.bytes(current.size))" +
@@ -345,6 +393,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
 
     func loadPage(_ index: Int64) {
         guard !disposed, pageIndex != nil, let current, index >= 0, index < pageCount else { return }
+        retryOpen = nil
         cancelSearch()
         reading?.cancel()
         reading = Task {
@@ -461,7 +510,10 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         }
     }
 
-    private func filterRows() {
+    private func filterRows(preserveSelection: Bool = true) {
+        let selectedNames: Set<String> = preserveSelection ? Set(table.selectedRowIndexes.compactMap {
+            visible.indices.contains($0) ? visible[$0].location.name : nil
+        }) : []
         let sort = table.sortDescriptors.first
         visible = showHidden ? entries : entries.filter { !$0.location.name.hasPrefix(".") }
         if let sort, sort.key != "Name" || !sort.ascending {
@@ -475,6 +527,11 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         }
         table.deselectAll(nil)
         table.reloadData()
+        if !selectedNames.isEmpty {
+            let indices = IndexSet(visible.indices.filter { selectedNames.contains(visible[$0].location.name) })
+            table.selectRowIndexes(indices, byExtendingSelection: false)
+            if let row = indices.first { table.scrollRowToVisible(row) }
+        }
     }
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) { filterRows() }
@@ -569,25 +626,27 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         temporaryPreview = nil
     }
 
-    private func showPreview(_ entry: FileEntry, bytes: Data?) throws {
+    private func makePreview(_ entry: FileEntry, bytes: Data?) throws -> (view: NSView, directory: URL?) {
+        var directory: URL?
+        defer { if let directory { try? FileManager.default.removeItem(at: directory) } }
         var file = entry.location.url
         if !entry.location.local {
             guard let bytes else {
                 let button = NSButton(title: "Download \(Self.bytes(entry.size)) to preview…", target: self, action: #selector(download))
-                show(NSStackView(views: [button]))
-                return
+                return (NSStackView(views: [button]), nil)
             }
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            temporaryPreview = dir
+            directory = dir
             file = try FileLocation(dir.path).child(entry.location.name).url
             try bytes.write(to: file)
         }
         guard let preview = QLPreviewView(frame: .zero, style: .normal) else { throw FileProblem("Quick Look is unavailable.") }
         preview.autostarts = false
         preview.previewItem = file as NSURL
-        quickLook = preview
-        show(preview)
+        let result = (preview, directory)
+        directory = nil
+        return result
     }
 
     func textDidChange(_ notification: Notification) {
@@ -722,6 +781,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
 
     private func mayLeaveEditor() -> Bool {
         if saving || mutating || switchingEditor { message("Wait for the current file operation to finish."); return false }
+        if editor?.hasMarkedText() == true { message("Finish composing text and try again."); return false }
         // canClose is synchronous. A WebKit edit notification may still be in
         // flight, so always request a decision before closing an advanced editor.
         if advanced == nil {
@@ -1096,9 +1156,10 @@ extension NativeFilesView {
                 self.transferButton.isHidden = true
                 self.message(self.skipped == 0 ? "Copied \(self.total) items" : "Copy finished · \(self.skipped) skipped")
             } catch {
-                self.transferButton.title = "Retry"
+                self.transferButton.title = "Retry Copy"
                 self.transferButton.isEnabled = true
-                self.message(Task.isCancelled || error is CancellationError ? "Transfer cancelled" : error.localizedDescription, error: true)
+                let cancelled = Task.isCancelled || error is CancellationError
+                self.message(cancelled ? "Transfer cancelled" : error.localizedDescription, error: !cancelled)
             }
             self.progressID = nil
             self.progress.stopAnimation(nil)

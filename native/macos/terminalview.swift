@@ -40,8 +40,10 @@ private final class AskCommandButton: ChromeButton {
     override func draw(_ dirtyRect: NSRect) {
         Chrome.accent.withAlphaComponent(hovered ? 0.23 : 0.1).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
-        Chrome.symbol(symbol, Chrome.accent, x: 12, y: bounds.midY, size: 10)
-        Chrome.label(label, Chrome.accent, x: 23, y: bounds.midY, width: bounds.width - 24,
+        // Keep both verbs readable before giving up actions in a narrow split.
+        let x: CGFloat = bounds.width < (label == "Explain" ? 70 : 47) ? 5 : 23
+        if x == 23 { Chrome.symbol(symbol, Chrome.accent, x: 12, y: bounds.midY, size: 10) }
+        Chrome.label(label, Chrome.accent, x: x, y: bounds.midY, width: bounds.width - x - 1,
                      size: 11, weight: .semibold)
     }
 }
@@ -84,7 +86,9 @@ private final class CommandToolbar: NSView {
         self.mark = mark
         let stacked = bounds.height > 42
         var x = bounds.width - 6
-        for (action, button, width) in controls.reversed() {
+        for (action, button, normalWidth) in controls.reversed() {
+            let compact = stacked && bounds.width < 312 && button is AskCommandButton
+            let width = compact ? normalWidth - 18 : normalWidth
             let show = (action != "fix" || (ai && mark.failed)) &&
                 (action != "explain" || (ai && !mark.running))
             button.isHidden = !show || x - width < (stacked ? 3 : 110)
@@ -118,14 +122,17 @@ private final class CommandToolbar: NSView {
         (mark.failed ? tint.withAlphaComponent(0.38) : Chrome.line).setStroke()
         shape.stroke()
         let y = bounds.height - 17
-        Chrome.symbol(mark.failed ? "xmark" : mark.running ? "play.circle" : "checkmark.circle",
+        let finished = mark.exitcode == nil ? "minus.circle" : "checkmark.circle"
+        Chrome.symbol(mark.failed ? "xmark" : mark.running ? "play.circle" : finished,
                       tint, x:17, y:y, size:mark.failed ? 11 : 14)
         if let feedback {
             Chrome.label(feedback, Chrome.text, x:32, y:y, width:labelWidth - 32)
         } else {
             let text = String(mark.text.prefix(160)).components(separatedBy: .newlines).joined(separator:" ")
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byTruncatingTail
             let line = NSAttributedString(string:text, attributes:[
-                .font:NSFont.monospacedSystemFont(ofSize:11,weight:.medium), .foregroundColor:Chrome.text,
+                .paragraphStyle:style, .font:NSFont.monospacedSystemFont(ofSize:11,weight:.medium), .foregroundColor:Chrome.text,
             ])
             line.draw(in:NSRect(x:32,y:y,width:max(0,labelWidth - 34),height:14))
             Chrome.label(mark.status, mark.failed ? tint : Chrome.secondary, x:32, y:y-7, width:78, size:10.5)
@@ -535,12 +542,16 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
             if window.firstResponder === self { window.title = windowTitle }
             titleChanged?()
         }
-        guard let old, old.rows == next.rows, old.cols == next.cols, old.background == next.background,
+        guard let old, old.rows == next.rows, old.cols == next.cols,
               old.altscreen == next.altscreen else {
             clearSelection()
+            if let page = ToolPanels.shared.surface(in: window)?.current, page.anchor === self {
+                page.gridChanged()
+            }
             needsDisplay = true
             return
         }
+        if old.background != next.background { needsDisplay = true }
         if start != nil && old.history != next.history {
             let shift = next.history - old.history
             start?.row -= shift

@@ -303,6 +303,14 @@ final class WorkspaceWindow: NSWindow {
     var tabIDs = [String]()
     var active: WorkspaceTab?
     let host: WorkspaceHost
+    private var settingsDrafts = [String: SettingsDraft]()
+
+    func settingsDraft() -> SettingsDraft {
+        if let current = settingsDrafts[workspaceID] { return current }
+        let current = SettingsDraft()
+        settingsDrafts[workspaceID] = current
+        return current
+    }
 
     init(id: String, workspaceID: String, state: [String: Any]) {
         self.id = id
@@ -330,6 +338,22 @@ final class WorkspaceWindow: NSWindow {
         center()
     }
 
+    override func makeFirstResponder(_ candidate: NSResponder?) -> Bool {
+        // A delayed editor or shell callback must not steal typing from a tool.
+        // Allow AppKit field editors and system sheets to manage their own focus.
+        if let view = candidate as? NSView, view.window === self,
+           let surface = ToolPanels.shared.surface(in: self) {
+            if let editor = view as? NSTextView, editor.isFieldEditor {
+                return super.makeFirstResponder(candidate)
+            }
+            if view.isDescendant(of: host) && view !== surface && !view.isDescendant(of: surface) {
+                return false
+            }
+            if view.isHiddenOrHasHiddenAncestor { return false }
+        }
+        return super.makeFirstResponder(candidate)
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown || event.type == .rightMouseDown,
            !ToolPanels.shared.isPresented(in: self), let tab = active {
@@ -339,7 +363,7 @@ final class WorkspaceWindow: NSWindow {
                 // A read-only chart doesn't become first responder on click.
                 // Never leave typing routed to a different terminal behind it.
                 if let terminal = firstResponder as? TerminalView, pane.terminal !== terminal {
-                    makeFirstResponder(pane)
+                    _ = makeFirstResponder(pane)
                 }
                 break
             }
@@ -472,7 +496,13 @@ final class WorkspaceHost: NSView {
 
         let y = bounds.height - 31.5
         let left: CGFloat = fullScreen ? 7 : 80
-        let count = bounds.width >= 800 ? shortcuts.count : (bounds.width >= 580 ? 2 : 0)
+        let nameWidth = (workspaces.name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]).width
+        let pickerWidth: CGFloat = bounds.width < 525 ? 44 : min(172, ceil(nameWidth) + 54)
+        // A left-hand tab strip leaves space for more shortcuts. In either
+        // layout keep at least one full tab and its overflow controls visible.
+        let reserved: CGFloat = sidebar ? 76 : (bounds.width < 580 ? 190 : 275)
+        let spare = bounds.width - left - pickerWidth - 6 - 8 - 32 - reserved
+        let count = min(shortcuts.count, max(0, Int(spare / 32)))
         var right = bounds.width - 8
         for (i, button) in ([tools] + shortcuts).enumerated() {
             button.isHidden = i > count
@@ -480,8 +510,6 @@ final class WorkspaceHost: NSView {
             right -= 32
             button.frame = NSRect(x: right, y: y, width: 30, height: 29)
         }
-        let nameWidth = (workspaces.name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]).width
-        let pickerWidth: CGFloat = bounds.width < 525 ? 44 : min(172, ceil(nameWidth) + 54)
         workspaces.frame = NSRect(x: left, y: y, width: pickerWidth, height: 29)
         let x = workspaces.frame.maxX + 6
         let oldSize = tabs.frame.size
@@ -491,11 +519,12 @@ final class WorkspaceHost: NSView {
             for (i, button) in buttons.enumerated() {
                 button.frame = NSRect(x: 0, y: i * 34, width: Int(tabs.bounds.width), height: 31)
             }
-            add.frame = NSRect(x: x, y: y, width: 30, height: 29)
-            allTabs.isHidden = true
+            allTabs.isHidden = document.frame.height <= tabs.bounds.height
+            allTabs.frame = NSRect(x: x, y: y, width: 28, height: 29)
+            add.frame = NSRect(x: allTabs.isHidden ? x : allTabs.frame.maxX, y: y, width: 30, height: 29)
         } else {
             // Bound tab width even in an almost empty window. Overflow remains
-            // scrollable by trackpad and reachable through the All Tabs menu.
+            // scrollable by trackpad and reachable through the All Tabs drawer.
             let n = CGFloat(max(1, buttons.count))
             let space = max(0, right - x - 48)
             let overflow = space < n * 114
@@ -571,8 +600,8 @@ final class WorkspaceHost: NSView {
     private func showTools() {
         var rows = WorkspaceChoice.tools
         if !hideSidebar {
-            rows.append(.init(group: "Widgets", title: "Show Widgets Bar", symbol: "sidebar.right",
-                              command: "toggle-widgets", current: widgetsVisible))
+            rows.append(.init(group: "Widgets", title: widgetsVisible ? "Hide Widgets Bar" : "Show Widgets Bar", symbol: "sidebar.right",
+                              command: "toggle-widgets"))
         }
         rows += widgets.filter { !$0.isStandardAction }.map {
             WorkspaceChoice(group: "Widgets", title: $0.name, symbol: $0.symbol, command: "widget", value: $0.id)
@@ -670,6 +699,8 @@ private final class TabButton: ChromeButton {
         self.symbol = symbol
         self.active = active
         describe(name)
+        toolTip = name + (active ? "\nDouble-click to rename · Drag to reorder" : "\nDrag to reorder")
+        close.describe("Close Tab · " + name)
         setAccessibilitySelected(active)
         close.isHidden = !active
         needsDisplay = true

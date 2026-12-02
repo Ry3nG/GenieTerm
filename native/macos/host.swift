@@ -123,17 +123,24 @@ struct HostPane: View {
         }.buttonStyle(.plain)
     }
 
-    private var navigation: some View {
+    private func navigation(compact: Bool) -> some View {
         HStack(spacing: 2) {
             ForEach(Self.sections, id: \.self) { name in
-                Button { section = name } label: {
-                    Text(name).font(.system(size: 11.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
+                Button { section = name; expandedActions = false } label: {
+                    Group {
+                        if compact {
+                            let icon = ["Overview":"gauge", "Processes":"list.bullet", "Ports":"arrow.left.arrow.right"]
+                            Image(systemName: icon[name] ?? "terminal").font(.system(size: 13, weight: .medium))
+                        } else {
+                            Text(name).font(.system(size: 11.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
+                        }
+                    }
                         .foregroundColor(Color(nsColor: section == name ? Chrome.text : Chrome.secondary))
                         .padding(.horizontal, 3).frame(maxWidth: .infinity, minHeight: 24)
                         .background(RoundedRectangle(cornerRadius: 6).fill(section == name ? Color(nsColor: Chrome.hover) : .clear))
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).accessibilityAddTraits(section == name ? .isSelected : [])
+                .buttonStyle(.plain).help(name).accessibilityLabel(name).accessibilityAddTraits(section == name ? .isSelected : [])
             }
         }
         .padding(2).background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: Chrome.raised)))
@@ -145,11 +152,11 @@ struct HostPane: View {
             VStack(spacing: 0) {
                 Group {
                     if frame.size.width >= 680 {
-                        HStack(spacing: 9) { identity(compact: false); navigation.frame(width: 306); actions }
+                        HStack(spacing: 9) { identity(compact: false); navigation(compact:false).frame(width: 306); actions }
                     } else {
                         VStack(spacing: 8) {
                             identity(compact: true)
-                            navigation
+                            navigation(compact:frame.size.width < 310)
                         }
                     }
                 }.padding(.horizontal, 12).padding(.vertical, 10)
@@ -194,11 +201,12 @@ struct HostPane: View {
         if section == "Sessions" { Sessions(ctx: ctx, close: {}, all: false).padding(10) }
         else if !connectionError.isEmpty {
             VStack(spacing: 8) {
-                Text(connectionError).textSelection(.enabled)
+                Text("Host data unavailable").fontWeight(.semibold)
+                Text(connectionError).lineLimit(4).help(connectionError).textSelection(.enabled).foregroundStyle(.secondary)
                 Button("Retry") { generation = UUID() }
             }.padding(16)
         } else if live && !connected { ProgressView().controlSize(.small).padding(16) }
-        else if section == "Processes" { ProcessPane(ctx: ctx, host: host, wide: width >= 490).padding(10) }
+        else if section == "Processes" { ProcessPane(ctx: ctx, host: host, wide: width >= 490, compact: width < 300).padding(10) }
         else if section == "Ports" { PortsPane(ctx: ctx, host: host).padding(10) }
         else {
             HostOverview(info: info, data: telemetry, width: width)
@@ -637,11 +645,14 @@ private struct ProcessPane: View {
     let ctx: ToolContext
     let host: String
     let wide: Bool
+    let compact: Bool
     @State private var query = ""
     @State private var sort = "cpu"
     @State private var descending = true
     @State private var rows = [ToolData]()
     @State private var error = ""
+    @State private var loading = true
+    @State private var refresh = UUID()
     @State private var limit = 100
     @State private var total = 0
     @State private var hasCPU = false
@@ -672,7 +683,7 @@ private struct ProcessPane: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            column("PID", "pid").frame(width: 44, alignment: .leading)
+            if !compact { column("PID", "pid").frame(width: 44, alignment: .leading) }
             column("Command", "command").frame(maxWidth: .infinity, alignment: .leading)
             if wide { column("User", "user").frame(width: 74, alignment: .leading) }
             column("CPU", "cpu").frame(width: 49, alignment: .trailing)
@@ -686,8 +697,9 @@ private struct ProcessPane: View {
         let pid = row["pid"] as? Int
         let command = row["command"] as? String ?? "—"
         return HStack(spacing: 6) {
-            Text(metric(pid, "")).foregroundColor(secondary).frame(width: 44, alignment: .leading)
-            Text(command).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading).help(command)
+            if !compact { Text(metric(pid, "")).foregroundColor(secondary).frame(width: 44, alignment: .leading) }
+            Text(command).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+                .help("PID " + metric(pid, "") + " · " + command)
             if wide {
                 Text(row["user"] as? String ?? "—").foregroundColor(secondary).frame(width: 74, alignment: .leading)
             }
@@ -717,26 +729,39 @@ private struct ProcessPane: View {
                     Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.plain).foregroundColor(secondary).help("Clear search")
                 }
-                Text(String(total)).foregroundColor(secondary).monospacedDigit()
+                if loading { ProgressView().controlSize(.small) }
+                else { Text(String(total)).foregroundColor(secondary).monospacedDigit() }
             }
             .font(.system(size: 12)).padding(7)
             .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: Chrome.raised)))
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(nsColor: Chrome.line)))
-            if !error.isEmpty { Text(error).textSelection(.enabled) }
+            if !error.isEmpty {
+                HStack {
+                    Text(error).lineLimit(3).help(error).textSelection(.enabled).foregroundStyle(.orange)
+                    Spacer()
+                    Button("Refresh") { refresh = UUID() }.controlSize(.small)
+                }
+            }
             ScrollView {
                 LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                     Section(header: header) {
                         ForEach(Array(rows.enumerated()), id: \.offset) { _, row in process(row) }
+                        if rows.isEmpty && !loading && error.isEmpty {
+                            Text(query.isEmpty ? "No processes to show" : "No matching processes")
+                                .foregroundStyle(.secondary).padding(10)
+                        }
                         if total > limit { Button("Show More (\(total) matches)") { limit += 100 }.padding(7) }
                     }
                 }
             }.clipShape(RoundedRectangle(cornerRadius: 7))
-        }.task(id: "\(sort),\(descending),\(limit),\(query)") {
+        }.onChange(of: query) { _ in limit = 100 }
+        .task(id: "\(refresh),\(sort),\(descending),\(limit),\(query)") {
+            loading = true
+            error = ""
             do {
                 if !query.isEmpty { try await Task.sleep(nanoseconds: 200_000_000) }
                 let widget = UUID().uuidString
                 defer { Task { _ = try? await ctx.client.rpc("remoteprocesslist", ["widgetid":widget,"release":true], route:route) } }
-                error = ""
                 while !Task.isCancelled {
                     let result = try await ctx.client.rpc("remoteprocesslist",
                         ["widgetid":widget, "interval":2000, "limit":limit, "textsearch":query,
@@ -745,9 +770,17 @@ private struct ProcessPane: View {
                     rows = result?["processes"] as? [ToolData] ?? []
                     hasCPU = result?["hascpu"] as? Bool ?? rows.contains { (number($0["cpu"]) ?? 0) > 0 }
                     total = result?["filteredcount"] as? Int ?? rows.count
+                    loading = false
                     try await Task.sleep(nanoseconds: 2_000_000_000)
                 }
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            } catch {
+                if !Task.isCancelled {
+                    loading = false
+                    rows = []
+                    total = 0
+                    self.error = error.localizedDescription
+                }
+            }
         }
     }
 }

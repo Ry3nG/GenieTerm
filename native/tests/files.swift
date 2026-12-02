@@ -94,6 +94,10 @@ func testFiles(client: WaveClient) async throws {
         throw FileProblem("Markdown lost its structure.")
     }
     let list = try source.child("table.csv")
+    guard NativeCSVView.pastedCell("中文") == "中文",
+          NativeCSVView.pastedCell("a\tb\n\"c\"") == "\"a\tb\n\"\"c\"\"\"" else {
+        throw FileProblem("Multiline CSV paste crossed a cell boundary.")
+    }
     try Data("名字,数量\r\n一,11\r\n二,2\r\n".utf8).write(to: list.url)
     pane.navigate(list, edit: false)
     await pane.reading?.value
@@ -154,6 +158,10 @@ func testFiles(client: WaveClient) async throws {
     web.web.loadHTMLString("<p>A</p><p>B</p>", baseURL: nil)
     for _ in 0..<200 {
         if let values = try? await web.selector(["selector": "p", "opts": ["all": true, "inner": true]]), values == ["A", "B"] {
+            web.webViewWebContentProcessDidTerminate(web.web)
+            guard !web.footer.isHidden, web.footer.arrangedSubviews.contains(where: {
+                ($0 as? NSButton)?.title == "Retry"
+            }) else { throw FileProblem("Browser termination left a blank pane with no way to retry.") }
             return
         }
         try await Task.sleep(nanoseconds: 25_000_000)
@@ -280,6 +288,31 @@ private func testFileConflicts(_ client: WaveClient, folder: FileLocation, file:
     defer { pane.dispose() }
     pane.frame = NSRect(x: 0, y: 0, width: 310, height: 360)
     await pane.reading?.value
+    let missing = try folder.child("retry-\(UUID().uuidString).txt")
+    pane.navigate(missing, edit:false, persist:false)
+    await pane.reading?.value
+    guard pane.location == folder, pane.address.stringValue == folder.display, pane.current?.directory == true,
+          let retry = pane.footer.arrangedSubviews.first(where: { $0.toolTip == "Retry opening " + missing.display }) as? NSButton,
+          !retry.isHidden else { throw FileProblem("Failed navigation mismatched the visible path or lost retry.") }
+    try Data("available".utf8).write(to: missing.url)
+    retry.performClick(nil)
+    await pane.reading?.value
+    guard pane.location == missing, retry.isHidden else { throw FileProblem("File retry lost its target.") }
+    pane.navigate(folder, persist:false)
+    await pane.reading?.value
+    guard let scroll = pane.content.subviews.first as? NSScrollView, let table = scroll.documentView as? NSTableView,
+          table.selectedRow >= 0, pane.visible[table.selectedRow].location == missing else {
+        throw FileProblem("Returning to the folder lost the selected file.")
+    }
+    try FileManager.default.removeItem(at: missing.url)
+    pane.navigate(file, persist:false)
+    let opening = pane.reading
+    let stop = pane.toolbar.arrangedSubviews.first(where: { $0.toolTip == "Stop opening" }) as? NSButton
+    stop?.performClick(nil)
+    await opening?.value
+    guard stop?.toolTip == "Reload", pane.location == folder, pane.address.stringValue == folder.display else {
+        throw FileProblem("Cancelled navigation replaced the folder.")
+    }
     func conflict() async throws -> UUID {
         pane.enqueue([file], to: folder)
         for _ in 0..<200 {
@@ -327,6 +360,15 @@ func testConnectionSwitch(_ manager: WorkspaceManager, window: WorkspaceWindow) 
         ["pid": 4001, "address": "::", "port": 8080], ["pid": 4001, "address": "0.0.0.0", "port": 8080],
         ["pid": 4002, "address": "::", "port": 8080], ["port": 70000],
     ])
+    var forward = ForwardDefinition()
+    forward.remote = " 65535 "
+    forward.address = " "
+    let automatic = try forward.fields()
+    forward.local = "65536"
+    guard automatic["remoteport"] as? Int == 65535, automatic["localport"] as? Int == 0,
+          automatic["remotehost"] as? String == "127.0.0.1", (try? forward.fields()) == nil else {
+        throw FileProblem("Forwarding form mishandled an automatic or out-of-range port.")
+    }
     guard SSHDisplay.matching(["a","b"], config: names, query: "") == ["local","b"],
           SSHDisplay.matching(["b"], config: names, query: "build") == ["b"],
           !canChangeConnection(["view": "term", "controller": "cmd"]),

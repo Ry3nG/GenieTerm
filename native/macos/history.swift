@@ -9,6 +9,11 @@ struct HistoryEntry: Identifiable, Codable {
     let exitcode: Int?
     let status: String
     var streamid: String?
+
+    var failureLabel: String? {
+        if let exitcode, exitcode != 0 { return "Exit \(exitcode)" }
+        return status == "failed" ? "Failed" : nil
+    }
 }
 
 @MainActor
@@ -118,7 +123,6 @@ struct HistoryPanel: View {
     @State private var selected: String?
     @State private var message = ""
     @State private var clearing = false
-    @FocusState private var searching: Bool
     private var rows: [HistoryEntry] {
         history.entries.filter { entry in
             (status == "all" || status == entry.status) &&
@@ -138,47 +142,113 @@ struct HistoryPanel: View {
         }
     }
 
-    var body: some View {
-        VStack(alignment: .leading) {
-            TextField("Search commands, hosts or folders", text: $filter)
-                .focused($searching)
-                .onSubmit {
-                    if let row = rows.first(where:{ $0.id == selected }) ?? rows.first { open(row) }
+    private func select(_ delta: Int) {
+        let matches = rows
+        guard !matches.isEmpty else { return }
+        let i = matches.firstIndex { $0.id == selected } ?? (delta > 0 ? -1 : matches.count)
+        selected = matches[max(0, min(matches.count - 1, i + delta))].id
+    }
+
+    private func item(_ entry: HistoryEntry) -> some View {
+        let host = entry.connection.isEmpty ? "Local" : entry.connection
+        let location = [host, entry.cwd].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+        let status = entry.exitcode.map { "Exit \($0)" } ?? entry.status.capitalized
+        let failed = entry.failureLabel != nil
+        let success = entry.status == "success"
+        return HStack(alignment: .firstTextBaseline, spacing: 9) {
+            Image(systemName: failed ? "xmark.circle.fill" : success ? "checkmark.circle" : "minus.circle")
+                .foregroundColor(failed ? .red : success ? .green : .secondary)
+                .accessibilityLabel(status).help(status)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(entry.command).font(.system(.body, design: .monospaced)).lineLimit(2).help(entry.command)
+                    if let failure = entry.failureLabel {
+                        Spacer(minLength: 4)
+                        Text(failure).font(.caption.weight(.semibold)).fixedSize()
+                    }
                 }
-            Picker("", selection: $status) {
+                HStack {
+                    Text(location).lineLimit(1).truncationMode(.middle).help(location)
+                    Spacer(minLength: 0)
+                    if entry.startts > 0 {
+                        let date = Date(timeIntervalSince1970: Double(entry.startts) / 1000)
+                        Text(date, format: .dateTime.month().day().hour().minute()).fixedSize()
+                    }
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            .simultaneousGesture(TapGesture(count:2).onEnded { open(entry) })
+    }
+
+    var body: some View {
+        let matches = rows
+        return VStack(alignment: .leading) {
+            PaletteSearch(query:$filter, navigate:select, run:{
+                if let row = matches.first(where:{ $0.id == selected }) ?? matches.first { open(row) }
+            }, close:close, placeholder:"Search commands, hosts or folders")
+                .frame(height:24)
+            Picker("Status", selection: $status) {
                 ForEach(["all", "success", "failed", "unknown"], id: \.self) { Text($0.capitalized) }
             }.labelsHidden().pickerStyle(.segmented)
-            List(rows, selection: $selected) { entry in
-                VStack(alignment: .leading) {
-                    Text(entry.command).font(.system(.body, design: .monospaced)).lineLimit(2)
-                    Text([entry.connection.isEmpty ? "Local" : entry.connection, entry.cwd, entry.status].joined(separator: "   "))
-                        .foregroundStyle(.secondary)
-                }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
-                 .simultaneousGesture(TapGesture(count:2).onEnded { open(entry) }).tag(entry.id)
+            if matches.isEmpty {
+                VStack(spacing: 9) {
+                    Image(systemName: "clock.arrow.circlepath").font(.title2).foregroundStyle(.secondary)
+                    Text(history.entries.isEmpty ? "No saved commands" : "No matching commands")
+                        .font(.headline)
+                    if history.entries.isEmpty {
+                        Text("Commands appear here after you run them in a supported shell.")
+                            .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    } else {
+                        Button("Reset Filters") { filter = ""; status = "all" }
+                    }
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    List(matches, selection: $selected) { entry in item(entry).tag(entry.id) }
+                        .onChange(of: selected) { id in if let id { proxy.scrollTo(id) } }
+                }
             }
-            if rows.isEmpty { Text("No matching commands").foregroundStyle(.secondary) }
-            if !history.error.isEmpty || !message.isEmpty { Text(history.error + message).foregroundStyle(.secondary) }
+            if !history.error.isEmpty {
+                Label(history.error, systemImage: "exclamationmark.triangle").foregroundColor(.orange)
+            }
+            if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
             if clearing {
                 HStack {
                     Text("Clear all saved commands?")
-                    Spacer()
+                    Spacer(minLength:4)
                     Button("Cancel") { clearing = false }
                     Button("Clear All", role:.destructive) { history.remove(nil); clearing = false }
                 }
             } else { HStack {
-                Button("Clear…") { clearing = true }
-                Spacer()
-                if let row = rows.first(where: { $0.id == selected }) {
-                    Button("Remove") { history.remove(row.id) }
-                    Button("Copy") { copyToolText(row.command) }
-                    Button("Open") { open(row) }.keyboardShortcut(.defaultAction)
+                Button("Clear…") { clearing = true }.disabled(history.entries.isEmpty)
+                Spacer(minLength:4)
+                if let row = matches.first(where: { $0.id == selected }) {
+                    Button { history.remove(row.id) } label: { Image(systemName: "trash") }
+                        .help("Remove this command from history").accessibilityLabel("Remove from history")
+                    Button { copyToolText(row.command); message = "Copied command" } label: { Image(systemName: "doc.on.doc") }
+                        .help("Copy command").accessibilityLabel("Copy command")
+                    Button("Open") { open(row) }.keyboardShortcut(.defaultAction).help("Jump to the original output")
                     Button("Insert") {
                         if ctx.terminal?.insertCommand(row.command) == true { close() }
                         else { message = "Select an idle shell prompt, or copy the command." }
-                    }.disabled(ctx.terminal == nil)
+                    }.disabled(ctx.terminal == nil).help("Insert at this prompt without running")
                 }
             } }
-        }.controlSize(.small).onAppear { searching = true }
+        }.controlSize(.small)
+            .onChange(of: filter) { _ in selected = matches.first?.id; clearing = false }
+            .onChange(of: status) { _ in selected = matches.first?.id; clearing = false }
+            .onChange(of: selected) { _ in message = ""; clearing = false }
+            .onAppear {
+                if selected == nil { selected = matches.first?.id }
+                if let window = ctx.anchor?.window, let page = ToolPanels.shared.surface(in:window)?.current,
+                   page.title == "Command History" {
+                    page.onEscape = {
+                        guard clearing else { return false }
+                        clearing = false
+                        return true
+                    }
+                }
+            }
     }
 }
 
@@ -222,6 +292,14 @@ struct TerminalFind: View {
             Button { step(1) } label: { Image(systemName:"chevron.down") }
                 .keyboardShortcut("g",modifiers:.command).help("Next match (↩)")
                 .disabled(query.isEmpty)
+        }.onAppear {
+            guard let window = terminal.window, let page = ToolPanels.shared.surface(in:window)?.current,
+                  page.title == "Find in Terminal", page.anchor === terminal else { return }
+            // After wrapping changes the old cell coordinates are invalid.
+            page.onReflow = {
+                if !query.isEmpty, terminal.selectedText.isEmpty { step(1) }
+            }
+            page.onReveal = { [weak page] in page?.gridChanged() }
         }.task(id:query) {
             try? await Task.sleep(nanoseconds:130_000_000)
             if !Task.isCancelled && searched != query { step(1) }
@@ -304,13 +382,15 @@ private struct OutputPanel: View {
             if let current, let index = marks.firstIndex(of:current) {
                 HStack {
                     Button { choose(index - 1) } label: { Image(systemName:"chevron.left") }.disabled(index == 0)
+                        .help("Previous command").accessibilityLabel("Previous command")
                     Button { choose(index + 1) } label: { Image(systemName:"chevron.right") }.disabled(index == marks.count - 1)
+                        .help("Next command").accessibilityLabel("Next command")
                     Text(current.text).font(.system(.body,design:.monospaced)).lineLimit(1).help(current.text)
                     Spacer()
                     Text(current.status).foregroundColor(current.failed ? .red : .secondary)
                 }
             }
-            TextField("Search retained output", text: $query)
+            TextField("Search output", text: $query)
                 .focused($searching)
                 .onSubmit { if let first = terminal.search(query, rows:rows).first { go(first) } }
             if query.isEmpty {
@@ -343,7 +423,8 @@ private struct OutputPanel: View {
                             terminal.jump(to:mark)
                         }
                     }
-                    Button("Copy") { copyToolText(current.text); notice = "Copied command" }.help("Copy command")
+                    Button { copyToolText(current.text); notice = "Copied command" } label: { Image(systemName:"doc.on.doc") }
+                        .help("Copy command").accessibilityLabel("Copy command")
                     Button("Insert") {
                         if terminal.insertCommand(current.text) { close() }
                         else { notice = "Wait for an idle shell before inserting a command." }
@@ -365,6 +446,7 @@ private struct OutputPanel: View {
                 snapshot = initialText
                 rows = current.flatMap { terminal.commandRows($0) } ?? 0..<0
             } else if let last = marks.last { choice = last.started; capture() }
+            else { capture(); notice = "No command markers yet. Showing terminal scrollback." }
             searching = true
         }
     }

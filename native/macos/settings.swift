@@ -63,18 +63,47 @@ struct SettingsEdits {
     }
 }
 
+// Window-owned preferences survive switching tabs and dismissing the settings
+// page. The API key stays in the view and is never added to this draft.
+@MainActor
+final class SettingsDraft: ObservableObject {
+    @Published var values: ToolData = [:]
+    @Published var widgets: Bool?
+    @Published var applying = false
+    var category = "Terminal"
+    var hasChanges: Bool { widgets != nil || !values.isEmpty }
+
+    func discard() {
+        values = [:]
+        widgets = nil
+    }
+}
+
 @MainActor
 struct NativeSettings: View {
     let ctx: ToolContext
-    var close: () -> Void = {}
+    let close: () -> Void
+    private let isPage: Bool
+    @StateObject private var edits: SettingsDraft
+
+    init(ctx: ToolContext, close: (() -> Void)? = nil) {
+        self.ctx = ctx
+        self.close = close ?? {}
+        isPage = close != nil
+        let window = ctx.anchor?.window as? WorkspaceWindow
+        let retained = close == nil ? nil : window?.settingsDraft()
+        _edits = StateObject(wrappedValue: retained ?? SettingsDraft())
+    }
 
     @State private var tab = "Terminal"
     @State private var settings: ToolData = [:]
     @State private var workspaceID: String?
     @State private var widgets = false
-    @State private var widgetChange: Bool?
-    private var hasChanges: Bool { widgetChange != nil || !draft.isEmpty }
-    @State private var draft: ToolData = [:]
+    @State private var reverting = false
+    @State private var choices: String?
+    private var hasChanges: Bool { edits.hasChanges }
+    private var draft: ToolData { edits.values }
+    private var canRevert: Bool { ready && (hasChanges || !key.isEmpty) }
     @State private var themes: [String] = []
     @State private var ai: ToolData = [:]
     @State private var models: [String] = []
@@ -90,10 +119,11 @@ struct NativeSettings: View {
             if let number = value as? NSNumber { return number.stringValue }
             return value as? String ?? fallback
         }, set: { value in
-            draft[name] = value
+            let original = (settings[name] as? NSNumber)?.stringValue ?? settings[name] as? String ?? fallback
+            edits.values[name] = value == original ? nil : value
             if name == "commandai:engine" {
-                draft["commandai:model"] = ""
-                draft["commandai:baseurl"] = ""
+                edits.values["commandai:model"] = value == original ? nil : ""
+                edits.values["commandai:baseurl"] = value == original ? nil : ""
             }
             if name == "commandai:engine" || name == "commandai:baseurl" {
                 key = ""
@@ -105,7 +135,11 @@ struct NativeSettings: View {
 
     private func check(_ name: String, _ fallback: Bool) -> Binding<Bool> {
         Binding(get: { (draft[name] ?? settings[name]) as? Bool ?? fallback },
-                set: { draft[name] = $0; result = "" })
+                set: {
+                    let original = settings[name] as? Bool ?? fallback
+                    edits.values[name] = $0 == original ? nil : $0
+                    result = ""
+                })
     }
 
     private var engine: String { field("commandai:engine").wrappedValue }
@@ -146,37 +180,69 @@ struct NativeSettings: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.trailing, 8)
                         .padding(.bottom, 8)
-                        .disabled(!ready || busy)
+                        .disabled(!ready || busy || reverting)
                     }.id(tab)
                     if !result.isEmpty {
                         Text(result).font(.callout).textSelection(.enabled)
                             .foregroundColor(failed ? .red : .secondary)
                     }
                     Divider()
-                    HStack {
-                        if busy { ProgressView().controlSize(.small) }
-                        else if hasChanges && !compact {
-                            Text("Unapplied changes").font(.callout).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Reload", action: reload).disabled(busy)
-                        Button("Apply", action: apply).buttonStyle(.borderedProminent)
-                            .disabled(busy || !hasChanges || !ready)
-                    }
-                    .padding(.trailing, 8)
+                    footer(compact: compact).padding(.trailing, 8)
                 }
             }.frame(maxWidth: 925).frame(maxWidth: .infinity)
         }
-        .task {
-            // Back to this page must not discard unapplied edits.
-            guard !ready, !busy else { return }
-            if ctx.meta["file"] as? String == "commandai" { tab = "Command AI" }
+        .task(id: edits.applying) {
+            guard !ready, !busy, !edits.applying else { return }
+            tab = ctx.meta["file"] as? String == "commandai" ? "Command AI" : edits.category
             reload()
+        }
+        .onAppear {
+            if isPage, let window = ctx.anchor?.window,
+               let page = ToolPanels.shared.surface(in: window)?.current, page.title == "Settings" {
+                page.onEscape = {
+                    if reverting { reverting = false; return true }
+                    if choices != nil { choices = nil; return true }
+                    return false
+                }
+            }
+        }
+    }
+
+    private func footer(compact: Bool) -> some View {
+        HStack(spacing: 8) {
+            if reverting {
+                Text("Discard edits?").font(.callout)
+                Spacer(minLength: 0)
+                Button("Cancel") { reverting = false }
+                Button("Discard", role: .destructive) {
+                    reverting = false
+                    edits.discard()
+                    key = ""
+                    models = []
+                    reload()
+                }
+            } else {
+                if busy || edits.applying { ProgressView().controlSize(.small) }
+                else if hasChanges {
+                    Label(compact ? "Draft" : "Unapplied changes", systemImage: "pencil")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .help(isPage ? "Kept in this workspace until the window closes." : "Apply to save these changes.")
+                }
+                Spacer(minLength: 0)
+                Button(canRevert ? "Revert" : "Reload") {
+                    if canRevert { reverting = true; result = ""; choices = nil }
+                    else { reload() }
+                }.disabled(busy || edits.applying)
+                Button("Apply", action: apply).buttonStyle(.borderedProminent)
+                    .disabled(busy || edits.applying || !hasChanges || !ready)
+            }
         }
     }
 
     private func category(_ name: String, _ symbol: String, compact: Bool) -> some View {
         Button {
+            choices = nil
+            edits.category = name
             tab = name
             if tab == "Command AI", ai.isEmpty { perform { try await loadStatus() } }
         } label: {
@@ -194,7 +260,7 @@ struct NativeSettings: View {
         }
         .buttonStyle(.plain).help(name).accessibilityLabel(name)
         .accessibilityAddTraits(tab == name ? [.isSelected] : [])
-        .disabled(busy)
+        .disabled(busy || edits.applying || reverting)
     }
 
     private func card<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -255,8 +321,8 @@ struct NativeSettings: View {
                 HStack {
                     Text("Show widgets bar in this workspace")
                     Spacer()
-                    Toggle("Widgets bar", isOn: Binding(get: { !hidden && (widgetChange ?? widgets) },
-                                                        set: { widgetChange = $0 == widgets ? nil : $0 }))
+                    Toggle("Widgets bar", isOn: Binding(get: { !hidden && (edits.widgets ?? widgets) },
+                                                        set: { edits.widgets = $0 == widgets ? nil : $0 }))
                         .labelsHidden().toggleStyle(.switch).controlSize(.small)
                 }.disabled(hidden)
             }
@@ -276,7 +342,7 @@ struct NativeSettings: View {
 
     @ViewBuilder private var terminal: some View {
         card("Appearance") {
-            SettingsChoices(title: "Terminal theme", options: [("", "Native default")] + themes.map { ($0, $0) },
+            SettingsChoices(expandedTitle: $choices, title: "Terminal theme", options: [("", "Native default")] + themes.map { ($0, $0) },
                             selection: field("term:theme"))
             input("Font family", "term:fontfamily", "System monospace")
             numeric("Font size", "term:fontsize", "14")
@@ -291,12 +357,12 @@ struct NativeSettings: View {
                 Button("Browse…") {
                     let panel = NSOpenPanel()
                     panel.directoryURL = URL(fileURLWithPath: "/bin")
-                    if panel.runModal() == .OK, let path = panel.url?.path { draft["term:localshellpath"] = path }
+                    if panel.runModal() == .OK, let path = panel.url?.path { field("term:localshellpath").wrappedValue = path }
                 }
             }
             Text("Shell changes apply to new local sessions.").font(.caption).foregroundStyle(.secondary)
             numeric("Scrollback lines", "term:scrollback", "2000")
-            switchRow("Suggest completions while typing", "term:commandcomposer", false)
+            switchRow("Command AI and completions", "term:commandcomposer", false)
             switchRow("Use Option as Meta", "term:macoptionismeta", false)
             switchRow("Shift-Return inserts a newline", "term:shiftenternewline", true)
         }
@@ -341,7 +407,7 @@ struct NativeSettings: View {
 
     @ViewBuilder private var commandAI: some View {
         card("Provider") {
-            SettingsChoices(title: "Engine",
+            SettingsChoices(expandedTitle: $choices, title: "Engine",
                             options: [("", "Choose engine")] + engines.map { ($0["id"] as? String ?? "", $0["label"] as? String ?? "") },
                             selection: field("commandai:engine"))
             if !engine.isEmpty {
@@ -366,7 +432,7 @@ struct NativeSettings: View {
                 input("Model", "commandai:model", info["defaultmodel"] as? String ?? "Engine default")
                 Button("Fetch Models", action: fetchModels).disabled(endpointEdited)
                 if !models.isEmpty {
-                    SettingsChoices(title: "Available models", options: models.map { ($0, $0) }, selection: field("commandai:model"))
+                    SettingsChoices(expandedTitle: $choices, title: "Available models", options: models.map { ($0, $0) }, selection: field("commandai:model"))
                 }
                 switchRow("Include recent terminal output", "commandai:includeoutput", true)
                 switchRow("Suggest commands for natural-language shell errors", "commandai:inline", true)
@@ -377,6 +443,10 @@ struct NativeSettings: View {
     @ViewBuilder private var apiKey: some View {
         let configured = info["haskey"] as? Bool == true
         SecureField("API key", text: $key, prompt: Text(configured ? "Key configured" : "Enter API key"))
+        if !key.isEmpty {
+            Text("Choose Store Key before closing Settings. The key is excluded from your draft.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
         HStack {
             Button("Store Key") { updateKey(remove: false) }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             if configured {
@@ -398,7 +468,12 @@ struct NativeSettings: View {
     }
 
     private func openConfig(_ name: String?) {
-        if (hasChanges || !key.isEmpty) && !confirmAction("Discard unapplied settings?", "Open the configuration file.") { return }
+        if canRevert {
+            failed = true
+            result = key.isEmpty ? "Apply or revert your edits before opening configuration files."
+                : "Store or clear the API key in Command AI before opening configuration files."
+            return
+        }
         let path = name.map { ctx.client.configDirectory.appendingPathComponent($0) } ?? ctx.client.configDirectory
         close()
         ctx.open(FileLocation(path.path).block(edit: name != nil))
@@ -424,15 +499,12 @@ struct NativeSettings: View {
     }
 
     private func reload() {
-        if (hasChanges || !key.isEmpty) && !confirmAction("Discard unapplied settings?", "Reload the saved configuration.") { return }
+        let window = ctx.anchor?.window as? WorkspaceWindow
+        workspaceID = window?.workspaceID
+        widgets = window?.host.widgetsVisible ?? false
         perform {
             settings = try await config()
-            let window = NSApp.windows.compactMap { $0 as? WorkspaceWindow }.first { $0.active?.panes[ctx.blockID] != nil }
-            workspaceID = window?.workspaceID
-            widgets = window?.host.widgetsVisible ?? false
-            widgetChange = nil
-            draft = [:]
-            key = ""
+            if !ready && hasChanges { result = "Draft restored for this workspace." }
             ready = true
             ai = [:]
             if tab == "Command AI" { try await loadStatus() }
@@ -440,14 +512,17 @@ struct NativeSettings: View {
     }
 
     private func apply() {
+        guard !edits.applying, !busy else { return }
+        edits.applying = true
         perform {
+            defer { edits.applying = false }
             let changes = try SettingsEdits.values(draft)
             let changedEndpoint = endpointEdited
-            if let workspaceID, let show = widgetChange {
+            if let workspaceID, let show = edits.widgets {
                 _ = try await ctx.client.service("object", "UpdateObjectMeta",
                                                  ["workspace:" + workspaceID, ["layout:widgetsvisible": show]])
                 widgets = show
-                widgetChange = nil
+                edits.widgets = nil
             }
             if changes.isEmpty { result = "Settings applied."; return }
             _ = try await ctx.client.rpc("setconfig", changes)
@@ -465,7 +540,7 @@ struct NativeSettings: View {
                 guard Date() < deadline else { throw FileProblem("The server has not reloaded these settings. Reload to check.") }
                 try await Task.sleep(nanoseconds: 100_000_000)
             } while true
-            draft = [:]
+            edits.values = [:]
             if changedEndpoint { ai = [:]; key = "" }
             if tab == "Command AI" { try await loadStatus() }
             result = "Settings applied."
@@ -510,18 +585,20 @@ struct NativeSettings: View {
 // The potentially long lists stay in the page. Short, fixed choices use segments.
 @MainActor
 private struct SettingsChoices: View {
+    @Binding var expandedTitle: String?
     let title: String
     let options: [(String, String)]
     @Binding var selection: String
-    @State private var expanded = false
+    private var expanded: Bool { expandedTitle == title }
     @State private var query = ""
-    @FocusState private var editingQuery: Bool
+    @State private var highlighted = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 query = ""
-                expanded.toggle()
+                highlighted = options.firstIndex { $0.0 == selection } ?? 0
+                expandedTitle = expanded ? nil : title
             } label: {
                 HStack {
                     Text(title)
@@ -534,26 +611,35 @@ private struct SettingsChoices: View {
             }.buttonStyle(.plain)
             if expanded {
                 let rows = query.isEmpty ? options : options.filter { $0.1.localizedCaseInsensitiveContains(query) }
-                TextField("Filter", text: $query).focused($editingQuery)
-                    .onAppear { editingQuery = true }
-                    .onSubmit { if let first = rows.first { select(first.0) } }
-                if rows.isEmpty { Text("No matches").foregroundStyle(.secondary) }
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(rows.indices, id: \.self) { i in
-                            let (value, label) = rows[i]
-                            Button { select(value) } label: {
-                                HStack {
-                                    Text(label).lineLimit(1).truncationMode(.middle)
-                                    Spacer()
-                                    if value == selection { Image(systemName: "checkmark").foregroundColor(.accentColor) }
-                                }
-                                .padding(.horizontal, 8).frame(height: 27)
-                                .background(value == selection ? Color.accentColor.opacity(0.15) : .clear)
-                                .cornerRadius(5).contentShape(Rectangle())
-                            }.buttonStyle(.plain).help(label)
+                PaletteSearch(query: $query, navigate: { direction in
+                    if !rows.isEmpty { highlighted = (highlighted + rows.count + direction) % rows.count }
+                }, run: {
+                    if rows.indices.contains(highlighted) { select(rows[highlighted].0) }
+                }, close: { expandedTitle = nil }, placeholder: "Filter options")
+                    .frame(height: 26)
+                if rows.isEmpty { Text("No matching options").foregroundStyle(.secondary) }
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(rows.indices, id: \.self) { i in
+                                let (value, label) = rows[i]
+                                Button { select(value) } label: {
+                                    HStack {
+                                        Text(label).lineLimit(1).truncationMode(.middle)
+                                        Spacer()
+                                        if value == selection { Image(systemName: "checkmark").foregroundColor(.accentColor) }
+                                    }
+                                    .padding(.horizontal, 8).frame(height: 27)
+                                    .background(i == highlighted ? Color.accentColor.opacity(0.15) : .clear)
+                                    .cornerRadius(5).contentShape(Rectangle())
+                                }.buttonStyle(.plain).help(label).id(i)
+                                    .accessibilityAddTraits(value == selection ? [.isSelected] : [])
+                            }
                         }
                     }
+                    .onAppear { reader.scrollTo(highlighted) }
+                    .onChange(of: query) { _ in highlighted = 0; reader.scrollTo(0) }
+                    .onChange(of: highlighted) { reader.scrollTo($0) }
                 }.frame(height: CGFloat(29 * min(rows.count, 6)))
             }
         }
@@ -561,6 +647,6 @@ private struct SettingsChoices: View {
 
     private func select(_ value: String) {
         if selection != value { selection = value }
-        expanded = false
+        expandedTitle = nil
     }
 }

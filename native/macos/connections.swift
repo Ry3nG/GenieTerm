@@ -105,6 +105,9 @@ struct Connections: View {
     @State private var durable: Bool?
     @State private var error = ""
     @State private var pending: Task<Void,Never>?
+    @State private var activity = ""
+    @State private var listError = ""
+    @State private var refresh = UUID()
     @State private var observation: UUID?
     @State private var expanded = false
     @State private var selection: String?
@@ -120,8 +123,8 @@ struct Connections: View {
         return matches
     }
     private var name: String {
-        if let selection { return selection }
-        if hosts.contains(query) { return query }
+        if let selection, choices.contains(selection) { return selection }
+        if hosts.contains(query), choices.contains(query) { return query }
         return choices.first ?? ""
     }
     private var status: ToolData { statuses[name] ?? [:] }
@@ -144,9 +147,11 @@ struct Connections: View {
         guard pending == nil, !target.isEmpty else { return }
         let useOptions = expanded && name == target && supportsDurable
         let override = useOptions ? durable : nil
-        let newUser = user, newPort = port
+        let newUser = user.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newPort = port.trimmingCharacters(in: .whitespacesAndNewlines)
         selection = target
         error = ""
+        activity = "Connecting to " + target
         pending = Task {
             defer { pending = nil }
             do {
@@ -154,10 +159,11 @@ struct Connections: View {
                 if useOptions, !newUser.isEmpty { keywords["ssh:user"] = newUser }
                 if useOptions, !newPort.isEmpty {
                     guard let value = Int(newPort), (1...65535).contains(value) else { throw WaveError("Use a port between 1 and 65535.") }
-                    keywords["ssh:port"] = newPort
+                    keywords["ssh:port"] = String(value)
                 }
                 if !keywords.isEmpty {
                     _ = try await ctx.client.rpc("setconnectionsconfig", ["host":target, "metamaptype":keywords])
+                    try Task.checkCancellation()
                     _ = try await ctx.client.rpc("connconnect", ["host":target, "keywords":keywords, "logblockid":ctx.blockID])
                 } else if target != "local" {
                     _ = try await ctx.client.rpc("connensure", ["connname":target, "logblockid":ctx.blockID])
@@ -182,6 +188,9 @@ struct Connections: View {
     }
     private func manage(_ action: String) {
         let target = name
+        guard !target.isEmpty, pending == nil else { return }
+        error = ""
+        activity = action == "conndisconnect" ? "Disconnecting " + target : "Updating helper on " + target
         pending = Task {
             defer { pending = nil }
             do {
@@ -217,9 +226,9 @@ struct Connections: View {
                             .frame(width:6,height:6).help(state).accessibilityLabel(state)
                     }
                 }.frame(maxWidth:.infinity,minHeight:32).contentShape(Rectangle())
-            }
+            }.accessibilityAddTraits(selected ? .isSelected : [])
             Button {
-                expanded = selection == item ? !expanded : true
+                expanded = selected ? !expanded : true
                 selection = item
             } label: {
                 Image(systemName:"slider.horizontal.3").foregroundStyle(.secondary)
@@ -234,11 +243,13 @@ struct Connections: View {
         VStack(alignment:.leading, spacing:9) {
             if supportsDurable {
                 HStack {
-                    TextField("User override", text: $user)
-                    TextField("Port", text: $port).frame(width:65)
-                    Toggle("Keep alive", isOn: keepShell).toggleStyle(.checkbox)
-                        .help("Keep a New Shell session running after disconnection")
+                    TextField("SSH user", text: $user).accessibilityLabel("SSH user")
+                    TextField("SSH port", text: $port).frame(width:75).accessibilityLabel("SSH port")
                 }
+                if !user.isEmpty || !port.isEmpty {
+                    Text("Connecting saves these overrides for \(name).").lineLimit(2).font(.caption).foregroundStyle(.secondary)
+                }
+                Toggle("Keep new shells running after disconnect", isOn: keepShell).toggleStyle(.checkbox)
                 HStack {
                     Button("Update Helper…") {
                         if confirmAction("Install GenieTerm on \(name)?", "This updates the remote helper.") { manage("connreinstallwsh") }
@@ -275,20 +286,32 @@ struct Connections: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing:2) {
-                        if items.isEmpty { Text("No matching hosts").foregroundStyle(.secondary).padding(.vertical, 18) }
+                        if items.isEmpty {
+                            Text("No matching hosts. Enter user@host without spaces to add a connection.")
+                                .foregroundStyle(.secondary).padding(10)
+                        }
                         ForEach(items,id:\.self) { item in row(item, selected:item == target) }
                     }
                 }.disabled(pending != nil)
                     .onChange(of:target) { _ in
                         proxy.scrollTo(target)
                         user = ""; port = ""; durable = nil
+                        if pending == nil { error = "" }
                     }
             }
-            let detail = error.isEmpty ? (status["wsherror"] as? String ?? status["error"] as? String ?? "") : error
+            if !listError.isEmpty {
+                HStack {
+                    Text(listError).lineLimit(2).help(listError).textSelection(.enabled).foregroundStyle(.orange)
+                    Spacer()
+                    Button("Retry") { refresh = UUID() }.disabled(pending != nil)
+                }.controlSize(.small)
+            }
+            let detail = [error, status["error"] as? String ?? "", status["wsherror"] as? String ?? ""]
+                .first(where: { !$0.isEmpty }) ?? ""
             if !detail.isEmpty { Text(detail).lineLimit(3).foregroundColor(.orange).textSelection(.enabled).help(detail) }
             Divider()
             if pending != nil {
-                HStack { ProgressView().controlSize(.small); Text("Connecting to " + target).lineLimit(1)
+                HStack { ProgressView().controlSize(.small); Text(activity).lineLimit(1).truncationMode(.middle)
                     Spacer(); Button("Cancel") { pending?.cancel() } }
             } else if expanded { options }
             else {
@@ -297,15 +320,26 @@ struct Connections: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("New Shell") { connect("term",target:target) }.disabled(target.isEmpty)
-                    Button("Options") { expanded = true }
+                    Button("Options") { expanded = true }.disabled(target.isEmpty)
                 }.controlSize(.small)
             }
-        }.task {
-            selection = current
-            if current != "local" { hosts = [current] }
+        }.onAppear {
+            if selection == nil && query.isEmpty { selection = current }
+            if current != "local", !hosts.contains(current) { hosts.append(current) }
+            if let window = ctx.anchor?.window,
+               let page = ToolPanels.shared.surface(in:window)?.current, page.title == "SSH Connections" {
+                page.onEscape = {
+                    if let pending { pending.cancel(); return true }
+                    if expanded { expanded = false; return true }
+                    return false
+                }
+            }
+            if let observation { ctx.client.removeObserver(observation) }
             observation = ctx.client.observe("connchange") { event in
                 if let info = event["data"] as? ToolData { update(info) }
             }
+        }.task(id: refresh) {
+            listError = ""
             do {
                 let config = try await ctx.client.rpc("getfullconfig", NSNull()) as? ToolData
                 names = (config?["connections"] as? [String:ToolData] ?? [:]).mapValues(SSHDisplay.init)
@@ -313,10 +347,11 @@ struct Connections: View {
                 hosts = Array(Set(list + hosts))
                 let statuses = try await ctx.client.rpc("connstatus", NSNull()) as? [ToolData] ?? []
                 statuses.forEach(update)
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            } catch { if !Task.isCancelled { listError = "Couldn’t load hosts. " + error.localizedDescription } }
         }.onDisappear {
             pending?.cancel()
             if let observation { ctx.client.removeObserver(observation) }
+            observation = nil
         }
     }
 }
@@ -348,27 +383,32 @@ struct Sessions: View {
     let all: Bool
     @State private var rows = [NativeSession]()
     @State private var error = ""
-    @State private var pending = false
+    @State private var pending: Task<Void,Never>?
+    @State private var loading = true
     @State private var refresh = UUID()
     @State private var subscriptions = [UUID]()
 
     private func act(_ row: NativeSession, command: String?) {
-        pending = true
-        Task {
-            defer { pending = false; refresh = UUID() }
+        guard pending == nil else { return }
+        error = ""
+        pending = Task {
+            defer { pending = nil; refresh = UUID() }
             do {
+                try Task.checkCancellation()
                 if let command {
                     if command == "jobcontrollerreconnectjob" {
                         _ = try await ctx.client.rpc("connensure", ["connname": row.host])
                     }
+                    try Task.checkCancellation()
                     _ = try await ctx.client.rpc(command, row.id)
                     if command != "jobcontrollerreconnectjob" { return }
                 }
+                try Task.checkCancellation()
                 if row.block.isEmpty {
                     ctx.open(["action":"attach-job", "jobid":row.id, "connection":row.host])
                 } else { ctx.open(["blockid":row.block]) }
                 close()
-            } catch { self.error = error.localizedDescription }
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
     }
 
@@ -401,7 +441,7 @@ struct Sessions: View {
                     } label: { Image(systemName:"stop.circle") }
                         .accessibilityLabel("End Session").help("End Session")
                 }
-            }.controlSize(.small).disabled(pending)
+            }.controlSize(.small).disabled(pending != nil)
         }.padding(10).background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: Chrome.raised)))
     }
 
@@ -410,14 +450,14 @@ struct Sessions: View {
             HStack {
                 Text(all ? "All hosts" : "Durable sessions").fontWeight(.semibold)
                 Spacer()
-                if pending { ProgressView().controlSize(.small) }
+                if loading || pending != nil { ProgressView().controlSize(.small) }
                 Button { error = ""; refresh = UUID() } label: { Image(systemName: "arrow.clockwise") }
                     .help("Refresh sessions").accessibilityLabel("Refresh sessions").buttonStyle(.plain)
             }
-            if !error.isEmpty { Text(error).textSelection(.enabled).foregroundStyle(.orange) }
+            if !error.isEmpty { Text(error).lineLimit(3).help(error).textSelection(.enabled).foregroundStyle(.orange) }
             ScrollView {
                 LazyVStack(spacing: 7) {
-                    if rows.isEmpty {
+                    if rows.isEmpty && error.isEmpty && !loading {
                         Text(all || !ctx.host.isEmpty ? "No durable sessions yet" : "Durable sessions run on SSH hosts.")
                             .foregroundStyle(.secondary).padding(.vertical, 18)
                     }
@@ -430,8 +470,14 @@ struct Sessions: View {
                 ctx.client.observe(name) { _ in refresh = UUID() }
             }
         }
-        .onDisappear { subscriptions.forEach(ctx.client.removeObserver); subscriptions = [] }
+        .onDisappear {
+            pending?.cancel()
+            subscriptions.forEach(ctx.client.removeObserver)
+            subscriptions = []
+        }
         .task(id: refresh) {
+            loading = true
+            defer { if !Task.isCancelled { loading = false } }
             do {
                 let jobs = try await ctx.client.rpc("jobcontrollerlist", NSNull()) as? [ToolData] ?? []
                 let live = Set(try await ctx.client.rpc("jobcontrollerconnectedjobs", NSNull()) as? [String] ?? [])

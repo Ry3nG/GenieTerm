@@ -39,6 +39,14 @@ History and SSH open at the right edge, workspaces at the left. Settings uses th
 
 The widgets bar starts collapsed. Use Tools or the Workspace section in Settings to show it. Custom tools also appear in Tools when the bar is hidden. Widget definitions containing commands, scripts or other unfamiliar settings require review before opening. Local and SSH shell panes can switch connection in place. A shell with custom start commands, scripts or environment opens a new pane to avoid applying those settings to a different host.
 
+### Preview build 5
+
+Back restores the Command AI input and its selection after context review. Opening a tool keeps delayed terminal updates from taking keyboard focus. In the command palette and workspace lists, use the arrow keys and Return to choose a result. Find keeps the active match highlighted when the terminal resizes. Very short windows allow scrolling to reach tool actions.
+
+Closing Settings or changing tabs in the same window and workspace keeps unapplied edits in memory. Use Apply to save or Revert to discard them. API keys are excluded from the draft and require Store Key. Files keeps the last successful location and selection when a directory request fails. Web pages offer Retry after load failures or when WebKit exits.
+
+The window tests exercise a Chinese draft and text selection, lost focus, settings edits, compact layouts and file errors. Set `GENIETERM_NATIVE_SCREENSHOTS` to an output directory when running `task native:test` to capture the workspace in light and dark appearances. The tests use a local model fixture and loopback SSH. They do not cover real provider accounts, live input method candidate windows, VoiceOver or every split size. The memory and throughput comparison below is for build 4.
+
 ## Profile and session lifecycle
 
 The default profile lives in `~/Library/Application Support/GenieTerm Native`. The 0.2.x prototype profile is reused if it exists. Otherwise, first launch offers an import if a desktop workspace database is present. Quit the desktop app first. The import holds the source lock, checks both database schema versions and prepares a new profile in a temporary directory. It copies windows, workspaces, tabs, layouts, blocks, retained terminal files, command history, settings, themes and connection definitions. It publishes the result with a directory move. Profiles with differing database versions and an existing native destination are rejected.

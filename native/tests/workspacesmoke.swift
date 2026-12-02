@@ -35,6 +35,15 @@ private func testWorkspaceChrome() throws {
     let window = WorkspaceWindow(id: "chrome", workspaceID: "1", state: [:])
     defer { window.close() }
     let host = window.host
+    let draft = window.settingsDraft()
+    draft.values["term:fontsize"] = "17"
+    draft.widgets = true
+    window.workspaceID = "other"
+    guard !window.settingsDraft().hasChanges else { throw WaveError("Settings draft crossed workspaces.") }
+    window.workspaceID = "1"
+    guard window.settingsDraft() === draft, draft.widgets == true else { throw WaveError("Lost workspace preferences.") }
+    draft.discard()
+    guard !draft.hasChanges else { throw WaveError("Revert left edits behind.") }
     window.setFrame(NSRect(x: 0, y: 0, width: 1512, height: 949), display: false)
     let ids = (1...16).map { "Tab \($0)" }
     host.updateWorkspaces([("1", "Workspace")], activeID: "1")
@@ -96,6 +105,8 @@ private func testWorkspaceChrome() throws {
         host.configure(["app:tabbar": position])
         host.layoutSubtreeIfNeeded()
         guard host.toolFrame.width >= host.bounds.width - 12,
+              let overflow = host.subviews.first(where: { $0.toolTip == "All Tabs" }),
+              !overflow.isHidden, host.bounds.contains(overflow.frame),
               let tab = list.subviews.last, strip.documentVisibleRect.contains(tab.frame),
               let close = tab.subviews.first as? NSButton, !close.isHidden, tab.bounds.contains(close.frame) else {
             throw WaveError("Active tab or its close button is clipped in \(position) tab bar.")
@@ -148,6 +159,7 @@ func testWorkspace(client: WaveClient) async throws {
         }
         try await wait("initial interactive shell") { firstTerminal.screen?.bracketedpaste == true }
         try await testToolNavigation(manager, window: window, terminal: firstTerminal)
+        try await testSettingsDraft(manager, window: window)
         firstTerminal.send("echo 中文")
         try await wait("zsh prompt integration") { firstTerminal.promptInput?.text == "echo 中文" }
         let replacement = "nativeProbe=retained; sleep 0.4; printf '%s%s\\n' backstage- 中文"

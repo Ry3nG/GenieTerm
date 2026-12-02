@@ -32,8 +32,16 @@ final class ToolPanels {
             stack = current
         } else {
             stack = ToolSurface(frame: root.bounds)
-            stack.returnFocus = anchor as? TerminalView ?? owner.firstResponder as? NSView
+            stack.returnFocus = anchor as? TerminalView ?? ToolPage.control(for: owner.firstResponder)
             root.addSubview(stack, positioned: .above, relativeTo: nil)
+        }
+        // Repeating Find or the palette shortcut should select the current
+        // query, not erase it or create a second copy of the same tool.
+        if let existing = stack.current, existing.title == title, existing.anchor === anchor,
+           ["Find in Terminal", "Command Palette", "Command History"].contains(title),
+           let search = existing.searchField() {
+            search.selectText(nil)
+            return
         }
         let page = ToolPage(title, size: size, anchor: anchor)
         let hosted = NSHostingView(rootView: content { [weak stack, weak page] in
@@ -56,8 +64,90 @@ final class ToolPage {
     var isDock: Bool { ["Command AI", "AI Context", "Command Output"].contains(title) }
     var reviewContext: (() -> Void)?
     var onReveal: (() -> Void)?
+    var onEscape: (() -> Bool)?
+    var onReflow: (() -> Void)?
+    private var reflow: Task<Void, Never>?
+
+    func gridChanged() {
+        guard onReflow != nil else { return }
+        reflow?.cancel()
+        reflow = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 65_000_000)
+            guard !Task.isCancelled, let self, self.bodyView.window != nil,
+                  !self.bodyView.isHiddenOrHasHiddenAncestor else { return }
+            self.onReflow?()
+        }
+    }
     weak var focus: NSView?
+    private var selection: NSRange?
     var bodyView: NSView!
+    private(set) var scroller: NSScrollView?
+    var content: NSView { scroller ?? bodyView }
+
+    // NSTextFields borrow one shared field editor from the window. Saving
+    // that editor instead of its control can return focus to a different field.
+    static func control(for responder: NSResponder?) -> NSView? {
+        if let editor = responder as? NSTextView, editor.isFieldEditor {
+            return editor.delegate as? NSView
+        }
+        return responder as? NSView
+    }
+
+    func searchField() -> NSSearchField? {
+        func find(_ view: NSView) -> NSSearchField? {
+            if view.isHidden { return nil }
+            if let field = view as? NSSearchField, field.isEnabled { return field }
+            for child in view.subviews {
+                if let field = find(child) { return field }
+            }
+            return nil
+        }
+        return find(bodyView)
+    }
+
+    func saveFocus(in window: NSWindow?) {
+        guard let control = Self.control(for: window?.firstResponder),
+              control.isDescendant(of: bodyView) else { return }
+        focus = control
+        selection = (window?.firstResponder as? NSTextView)?.selectedRange()
+    }
+
+    func restoreFocus(in window: NSWindow?) {
+        guard let window, let focus, focus.window === window, !focus.isHiddenOrHasHiddenAncestor,
+              focus.isDescendant(of: bodyView), window.makeFirstResponder(focus) else { return }
+        if let editor = window.firstResponder as? NSTextView, let selection,
+           NSMaxRange(selection) <= editor.string.utf16.count {
+            editor.setSelectedRange(selection)
+        }
+    }
+
+    // Keep the header stationary and every action reachable even at the
+    // smallest supported window size. Only tiny windows need an outer scroll.
+    func fit(in viewport: NSRect) {
+        let minimum = min(247, max(0, size.height - 63))
+        if viewport.height < minimum, scroller == nil, let card = bodyView.superview {
+            saveFocus(in: card.window)
+            let scroll = NSScrollView(frame: viewport)
+            scroll.drawsBackground = false
+            scroll.scrollerStyle = .legacy
+            scroll.hasVerticalScroller = true
+            scroll.verticalScroller?.controlSize = .small
+            scroll.automaticallyAdjustsContentInsets = false
+            card.addSubview(scroll)
+            scroller = scroll
+            scroll.documentView = bodyView
+            bodyView.frame = NSRect(x: 0, y: 0, width: viewport.width, height: minimum)
+            bodyView.scroll(NSPoint(x: 0, y: bodyView.isFlipped ? 0 : minimum - viewport.height))
+            restoreFocus(in: card.window)
+        }
+        if let scroll = scroller {
+            scroll.frame = viewport
+            scroll.hasVerticalScroller = viewport.height < minimum
+            bodyView.frame = NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: max(minimum, viewport.height))
+        } else {
+            bodyView.frame = viewport
+        }
+    }
 
     init(_ title: String, size: NSSize, anchor: NSView?) {
         self.title = title
@@ -105,6 +195,7 @@ final class ToolSurface: NSView {
     private var monitor: Any?
     private let card = NSView()
     private let caption = NSTextField(labelWithString: "")
+    private let hint = NSTextField(labelWithString: "")
     private let back = ChromeButton("chevron.left", "Back (Esc)")
     private let close = ChromeButton("xmark", "Close and return to workspace")
     private let separator = NSView()
@@ -125,11 +216,16 @@ final class ToolSurface: NSView {
         caption.font = .systemFont(ofSize: 13, weight: .semibold)
         caption.textColor = Chrome.text
         caption.lineBreakMode = .byTruncatingTail
+        hint.font = .systemFont(ofSize: 10, weight: .medium)
+        hint.textColor = Chrome.secondary
+        hint.alignment = .right
+        hint.setAccessibilityElement(false)
+        close.describe("Close and return to workspace (⌘W)")
         back.invoke = { [weak self] in self?.goBack() }
         close.invoke = { [weak self] in self?.finish() }
         addSubview(card)
         separator.wantsLayer = true
-        for control in [back, caption, close, separator] as [NSView] { card.addSubview(control) }
+        for control in [back, caption, hint, close, separator] as [NSView] { card.addSubview(control) }
         refreshColors()
     }
     required init?(coder: NSCoder) { nil }
@@ -153,7 +249,11 @@ final class ToolSurface: NSView {
                   owner.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
             // Escape first cancels an unfinished composition (e.g. Chinese IME).
             if (owner.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return event }
-            if event.keyCode == 53 || (event.modifierFlags.intersection([.command,.option,.shift,.control]) == .command && event.charactersIgnoringModifiers == "[") {
+            if event.keyCode == 53 {
+                if !event.isARepeat { self.cancelOperation(nil) }
+                return nil
+            }
+            if event.modifierFlags.intersection([.command,.option,.shift,.control]) == .command && event.charactersIgnoringModifiers == "[" {
                 self.goBack()
                 return nil
             }
@@ -162,15 +262,13 @@ final class ToolSurface: NSView {
     }
 
     func push(_ page: ToolPage) {
-        if let current, let editor = window?.firstResponder as? NSView {
-            current.focus = (editor as? NSTextView)?.delegate as? NSView ?? editor
-        }
+        current?.saveFocus(in: window)
         _ = window?.makeFirstResponder(self)
         // Reopening a route cannot grow the stack or leave stale Close callbacks.
         if let prior = pages.firstIndex(where: { $0.title == page.title && $0.anchor === page.anchor }) {
-            while pages.count > prior { pages.removeLast().bodyView.removeFromSuperview() }
+            while pages.count > prior { pages.removeLast().content.removeFromSuperview() }
         }
-        current?.bodyView.isHidden = true
+        current?.content.isHidden = true
         pages.append(page)
         card.addSubview(page.bodyView)
         reveal()
@@ -198,22 +296,25 @@ final class ToolSurface: NSView {
         guard let current else { return }
         updateDock(current.isDock ? (current.anchor?.superview as? BlockPane) : nil)
         card.layer?.cornerRadius = current.isDock ? 6 : 10
-        current.bodyView.isHidden = false
+        current.content.isHidden = false
         current.onReveal?()
         caption.stringValue = current.title
         setAccessibilityLabel(current.title)
         back.isHidden = pages.count == 1
+        if pages.count > 1 {
+            back.describe("Back to " + pages[pages.count - 2].title + " (⌘[)")
+        }
+        hint.stringValue = back.isHidden ? "⌘W" : "⌘[  Back"
+        needsDisplay = true
         needsLayout = true
         layoutSubtreeIfNeeded()
-        if let view = current.focus, view.window === window, view.isDescendant(of: current.bodyView) {
-            _ = window?.makeFirstResponder(view)
-        }
+        current.restoreFocus(in: window)
     }
 
     func goBack() {
         guard pages.count > 1 else { finish(); return }
         _ = window?.makeFirstResponder(self)
-        pages.removeLast().bodyView.removeFromSuperview()
+        pages.removeLast().content.removeFromSuperview()
         reveal()
     }
 
@@ -224,10 +325,21 @@ final class ToolSurface: NSView {
         updateDock(nil)
         if let target = returnFocus, target.window === owner, !target.isHiddenOrHasHiddenAncestor {
             _ = owner?.makeFirstResponder(target)
+        } else if let workspace = owner as? WorkspaceWindow {
+            workspace.active?.focusedPane?.focus()
         }
     }
 
-    override func cancelOperation(_ sender: Any?) { goBack() }
+    override func cancelOperation(_ sender: Any?) {
+        if current?.onEscape?() != true { goBack() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let current, !current.isDock, current.title != "Find in Terminal" else { return }
+        // Indicate that panes underneath the drawer don't accept input.
+        Chrome.canvas.withAlphaComponent(0.42).setFill()
+        dirtyRect.intersection((superview as? WorkspaceHost)?.toolFrame ?? bounds).fill()
+    }
     // Tab switching and the title bar remain directly usable during navigation.
     override func hitTest(_ point: NSPoint) -> NSView? {
         if let workspace = superview as? WorkspaceHost, !workspace.toolFrame.contains(point) { return nil }
@@ -259,9 +371,11 @@ final class ToolSurface: NSView {
         let w = frame.width, h = frame.height
         let left: CGFloat = back.isHidden ? 14 : 40
         back.frame = NSRect(x: 6, y: h-30, width: 28, height: 26)
-        caption.frame = NSRect(x: left, y: h-26, width: max(0, w-left-46), height: 18)
+        hint.isHidden = w < 340
+        hint.frame = NSRect(x: w-102, y: h-24, width: 64, height: 14)
+        caption.frame = NSRect(x: left, y: h-26, width: max(0, w-left-(hint.isHidden ? 46 : 104)), height: 18)
         close.frame = NSRect(x: w-34, y: h-30, width: 28, height: 26)
         separator.frame = NSRect(x: 0, y: h-35, width: w, height: 1)
-        page.bodyView.frame = NSRect(x: 14, y: 14, width: max(0, w-28), height: max(0,h-63))
+        page.fit(in: NSRect(x: 14, y: 14, width: max(0, w-28), height: max(0,h-63)))
     }
 }

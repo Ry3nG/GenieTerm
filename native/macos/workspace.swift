@@ -469,6 +469,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         for window in windows.values {
             frameWrites[window.id]?.cancel()
             try? await saveFrame(window)
+            ToolPanels.shared.dismiss(in: window)
             window.delegate = nil
             window.orderOut(nil)
         }

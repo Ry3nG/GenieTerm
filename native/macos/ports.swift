@@ -19,11 +19,20 @@ struct ForwardDefinition: Identifiable {
     }
 
     func fields() throws -> ToolData {
-        guard let r = Int(remote), (1...65535).contains(r),
-              let l = Int(local.isEmpty ? "0" : local), (0...65535).contains(l) else {
-            throw WaveError("Use a valid TCP port. Leave the local port empty to assign it automatically.")
+        let remote = remote.trimmingCharacters(in: .whitespacesAndNewlines)
+        let local = local.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.contains("/"), !address.contains(where: \.isWhitespace) else {
+            throw WaveError("Enter a hostname or IP address without a scheme, path or spaces.")
         }
-        return ["id":id, "name":name.isEmpty ? remote : name, "remotehost":address,
+        guard let r = Int(remote), (1...65535).contains(r) else {
+            throw WaveError("Enter a remote port from 1 to 65535.")
+        }
+        guard let l = Int(local.isEmpty ? "0" : local), (0...65535).contains(l) else {
+            throw WaveError("Enter a local port from 1 to 65535, or leave it blank for automatic assignment.")
+        }
+        return ["id":id, "name":name.isEmpty ? String(r) : name, "remotehost":address.isEmpty ? "127.0.0.1" : address,
                 "remoteport":r, "localport":l, "restore":restore]
     }
 }
@@ -72,6 +81,7 @@ struct PortsPane: View {
     @State private var error = ""
     @State private var refresh = UUID()
     @State private var pending = false
+    @State private var loading = true
 
     private func reload() async throws {
         if host != "local" {
@@ -83,7 +93,7 @@ struct PortsPane: View {
     }
 
     private func editor(_ initial: ForwardDefinition) {
-        ToolPanels.shared.show(initial.save ? "Saved Service" : "Forward Port", size:NSSize(width:420,height:364)) { close in
+        ToolPanels.shared.show(initial.save ? "Saved Service" : "Forward Port", size:NSSize(width:420,height:400), in:ctx.anchor) { close in
             ForwardEditor(ctx:ctx, host:host, initial:initial) { close(); refresh = UUID() }
         }
     }
@@ -108,7 +118,8 @@ struct PortsPane: View {
     }
 
     private func endpoint(_ item: ToolData) -> String {
-        "\(item["remotehost"] as? String ?? "127.0.0.1"):\(item["remoteport"] as? Int ?? 0)"
+        let host = item["remotehost"] as? String ?? "127.0.0.1"
+        return "\(host.contains(":") ? "[\(host)]" : host):\(item["remoteport"] as? Int ?? 0)"
     }
 
     private func icon(_ symbol: String, _ text: String, perform: @escaping () -> Void) -> some View {
@@ -193,11 +204,18 @@ struct PortsPane: View {
             || $0.owner.localizedCaseInsensitiveContains(filter) || $0.scope.localizedCaseInsensitiveContains(filter) }
         VStack(alignment: .leading, spacing:8) {
             HStack(spacing:6) {
-                TextField("Find a port or process", text:$filter).textFieldStyle(.roundedBorder)
+                TextField("Filter listening ports", text:$filter).textFieldStyle(.roundedBorder)
+                if !filter.isEmpty { icon("xmark.circle.fill","Clear filter") { filter = "" } }
                 icon("arrow.clockwise","Refresh ports") { error = ""; refresh = UUID() }
                 if host != "local" { Button("Forward…") { editor(ForwardDefinition()) }.controlSize(.small) }
             }
-            if !error.isEmpty { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
+            if !error.isEmpty {
+                HStack {
+                    Text(error).lineLimit(3).help(error).foregroundStyle(.orange).textSelection(.enabled)
+                    Spacer()
+                    Button("Refresh") { refresh = UUID() }.controlSize(.small)
+                }
+            }
             ScrollView {
                 LazyVStack(alignment:.leading, spacing:5) {
                     if !tunnels.isEmpty {
@@ -209,11 +227,18 @@ struct PortsPane: View {
                         ForEach(Array(saved.enumerated()), id:\.offset) { _, row in service(row) }
                     }
                     title("Listening ports", count:matches.count)
+                    if loading { ProgressView().controlSize(.small) }
+                    else if matches.isEmpty && error.isEmpty {
+                        Text(filter.isEmpty ? "No listening ports" : "No matching ports")
+                            .foregroundStyle(.secondary).padding(.vertical,6)
+                    }
                     if partial { Text("Some process names are unavailable.").font(.caption).foregroundStyle(.secondary) }
                     ForEach(matches) { listener($0) }
                 }.disabled(pending)
             }
         }.task(id: refresh) {
+            loading = true
+            error = ""
             do {
                 if host != "local" {
                     let config = try await ctx.client.rpc("getfullconfig", NSNull()) as? ToolData
@@ -222,9 +247,15 @@ struct PortsPane: View {
                 }
                 while !Task.isCancelled {
                     try await reload()
+                    loading = false
                     try await Task.sleep(nanoseconds: 8_000_000_000)
                 }
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            } catch {
+                if !Task.isCancelled {
+                    loading = false
+                    self.error = "Couldn’t refresh ports. " + error.localizedDescription
+                }
+            }
         }
     }
 }
@@ -236,14 +267,20 @@ private struct ForwardEditor: View {
     @State var initial: ForwardDefinition
     let close: () -> Void
     @State private var error = ""
-    @State private var busy = false
+    @State private var request: Task<Void,Never>?
+    private var busy: Bool { request != nil }
     private func apply(start: Bool, open: Bool = false) {
-        busy = true
-        Task {
-            defer { busy = false }
+        guard !busy else { return }
+        error = ""
+        request = Task {
+            defer { request = nil }
+            var saved = false
             do {
                 var service = try initial.fields()
-                if initial.save { _ = try await ctx.client.rpc("updatesavedportservice", ["host":host,"service":service]) }
+                if initial.save {
+                    _ = try await ctx.client.rpc("updatesavedportservice", ["host":host,"service":service])
+                    saved = true
+                }
                 if start {
                     service["connname"] = host
                     let tunnel = try await ctx.client.rpc("portforwardstart", service) as? ToolData
@@ -252,7 +289,11 @@ private struct ForwardEditor: View {
                     }
                 }
                 close()
-            } catch { self.error = error.localizedDescription }
+            } catch {
+                if !Task.isCancelled {
+                    self.error = (saved ? "Service saved. Couldn’t forward the port. " : "") + error.localizedDescription
+                }
+            }
         }
     }
     private func field(_ label: String, text: Binding<String>, hint: String) -> some View {
@@ -277,16 +318,19 @@ private struct ForwardEditor: View {
                         field("Service name", text: $initial.name, hint: "Optional")
                         Toggle("Restore on connect", isOn: $initial.restore)
                     }
-                    if !error.isEmpty { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
                 }.disabled(busy).padding(4)
             }
+            if !error.isEmpty { Text(error).lineLimit(3).help(error).foregroundStyle(.orange).textSelection(.enabled) }
             HStack {
-                Button("Cancel",action:close)
-                Spacer()
-                if initial.save { Button("Save") { apply(start:false) } }
-                Button("Forward") { apply(start:true) }.keyboardShortcut(.defaultAction)
-                Button("Forward & Open") { apply(start:true, open:true) }
-            }.disabled(busy)
-        }.controlSize(.small)
+                Button("Cancel") { request?.cancel(); close() }
+                Spacer(minLength:2)
+                if busy { ProgressView().controlSize(.small) }
+                else {
+                    if initial.save { Button("Save") { apply(start:false) } }
+                    Button("Forward") { apply(start:true) }.keyboardShortcut(.defaultAction)
+                    Button("Forward & Open") { apply(start:true, open:true) }
+                }
+            }
+        }.controlSize(.small).onDisappear { request?.cancel() }
     }
 }

@@ -117,9 +117,18 @@ struct WindowSmoke {
         }
         let config: ToolData = ["settings":["commandai:engine":"local","commandai:includeoutput":false,"term:commandcomposer":true],
                                 "connections":["private":["term:commandcomposer":false]]]
+        func historyFailure(_ code: Int?, _ status: String) -> String? {
+            HistoryEntry(id:"1",blockid:"b",tabid:"t",commandblockid:0,command:"hi",connection:"",cwd:"~",
+                         shell:"zsh",startts:0,donets:0,exitcode:code,status:status).failureLabel
+        }
+        guard historyFailure(127,"failed") == "Exit 127", historyFailure(nil,"failed") == "Failed",
+              historyFailure(0,"success") == nil, historyFailure(nil,"unknown") == nil else {
+            throw fail("Command history lost the failure status")
+        }
         let ai = CommandAIOptions(config,host:"")
         guard !ai.includeOutput, ai.shouldSubmit(mode:"fix",command:"hi",selection:""),
               !ai.shouldSubmit(mode:"compose",command:"hi",selection:""),
+              !CommandAIOptions(config,host:"",meta:["term:commandcomposer":false]).enabled,
               !CommandAIOptions(config,host:"private").shouldSubmit(mode:"explain",command:"hi",selection:"") else {
             throw fail("Inline AI ignored context or host preferences")
         }

@@ -116,6 +116,7 @@ final class PageSearchBar: NSStackView, NSSearchFieldDelegate {
     @objc private func finish() { onDone?() }
     func controlTextDidChange(_ notification: Notification) { onChange?() }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard !textView.hasMarkedText() else { return false }
         if commandSelector == #selector(cancelOperation(_:)) { finish(); return true }
         if commandSelector == #selector(insertNewline(_:)) {
             onFind?(NSApp.currentEvent?.modifierFlags.contains(.shift) == true)

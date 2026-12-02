@@ -61,7 +61,9 @@ extension WorkspaceManager {
             tab.rebuild()
             window.host.show(tab)
             try await saveLayout(tab)
-        case "focus": pane.focus()
+        case "focus":
+            ToolPanels.shared.dismiss(in: window)
+            pane.focus()
         case "pane-number":
             if let index = Int(value), tab.layout.leaves.indices.contains(index), let id = tab.layout.leaves[index].blockID {
                 focus(id, tab: tab, window: window, moveResponder: true)
@@ -102,7 +104,7 @@ extension WorkspaceManager {
             let state = try await client.service("client", "GetClientData", []) as? ToolData ?? [:]
             let ctx = ToolContext(client: client, terminal: source.terminal, block: source.object,
                                   open: opener(tabID: tab.id, blockID: source.id))
-            ToolPanels.shared.show("Feature Tour", size: NSSize(width: 450, height: 250)) {
+            ToolPanels.shared.show("Feature Tour", size: NSSize(width: 450, height: 250), in: window.host) {
                 FeatureTour(ctx: ctx, state: state, close: $0)
             }
         case "change-connection": try await changeConnection(value, pane: pane, tab: tab, window: window)
@@ -313,7 +315,10 @@ extension WorkspaceManager {
             updateTitles(window)
             enqueue { try await self.saveLayout(tab) }
         }
-        if moveResponder { pane.focus() }
+        if moveResponder {
+            ToolPanels.shared.dismiss(in: window)
+            pane.focus()
+        }
     }
 
     private func focusNeighbor(_ direction: String, tab: WorkspaceTab, window: WorkspaceWindow) {

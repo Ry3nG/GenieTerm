@@ -23,6 +23,35 @@ func testToolNavigation(_ manager: WorkspaceManager, window: WorkspaceWindow, te
         host.cacheDisplay(in: host.bounds, to: image)
         try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path + "/" + name + ".png"))
     }
+    func checkCompact(_ name: String) async throws {
+        let startFrame = window.frame
+        let style = window.appearance
+        defer {
+            window.appearance = style
+            window.setFrame(startFrame, display: false)
+            window.host.layoutSubtreeIfNeeded()
+        }
+        window.setFrame(NSRect(origin: startFrame.origin, size: NSSize(width: 386, height: 628)), display: false)
+        window.host.layoutSubtreeIfNeeded()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        guard let surface = panels.surface(in: window), window.host.bounds.contains(surface.panelFrame) else {
+            throw WaveError("Tool extended outside the narrow workspace.")
+        }
+        if name == "search" {
+            for _ in 0..<40 where terminal.selectedText != "not found" {
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
+            guard terminal.selectedText == "not found" else {
+                throw WaveError("Resizing removed the current Find highlight.")
+            }
+        }
+        try capture(name + "-compact")
+        if ProcessInfo.processInfo.environment["GENIETERM_NATIVE_SCREENSHOTS"] != nil {
+            window.appearance = NSAppearance(named: .aqua)
+            try await Task.sleep(nanoseconds: 140_000_000)
+            try capture(name + "-light")
+        }
+    }
     func escape() throws {
         guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -59,9 +88,19 @@ func testToolNavigation(_ manager: WorkspaceManager, window: WorkspaceWindow, te
         }
     }
     try capture("fix")
+    try await checkCompact("fix")
     // Exercise the live Shortcut → preview RPC → page → back path. A hidden
     // page must never issue a second request or run the proposed command.
     let composer = panels.surface(in:window)!.current
+    let draft = "继续解释 hi"
+    let selected = NSRange(location: 1, length: 2)
+    guard let field = window.firstResponder as? NSTextView, field.isFieldEditor else {
+        throw WaveError("Command AI did not focus its prompt.")
+    }
+    field.insertText(draft, replacementRange: NSRange(location: 0, length: field.string.utf16.count))
+    field.setSelectedRange(selected)
+    guard !window.makeFirstResponder(terminal) else { throw WaveError("A terminal took focus through an open tool.") }
+    try await Task.sleep(nanoseconds: 50_000_000)
     if let event = NSEvent.keyEvent(with:.keyDown, location:.zero, modifierFlags:[.command,.shift],
                                     timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
                                     context:nil,characters:"I",charactersIgnoringModifiers:"I",isARepeat:false,keyCode:34) {
@@ -76,10 +115,27 @@ func testToolNavigation(_ manager: WorkspaceManager, window: WorkspaceWindow, te
     guard panels.surface(in:window)?.current === composer, terminal.screen?.latest?.exitcode == 127 else {
         throw WaveError("Review discarded the command or ran the proposal.")
     }
+    try await Task.sleep(nanoseconds: 100_000_000)
+    guard let resumed = window.firstResponder as? NSTextView, resumed.string == draft, resumed.selectedRange() == selected else {
+        throw WaveError("Returning from AI Context lost the draft or its selection.")
+    }
     try await manager.perform("settings", in: window)
     try await Task.sleep(nanoseconds: 200_000_000)
     try assertInline("Settings")
     try capture("settings")
+    let originalFrame = window.frame
+    let compact = NSRect(origin: originalFrame.origin, size: NSSize(width: 380, height: 220))
+    window.setFrame(compact, display:false)
+    window.host.layoutSubtreeIfNeeded()
+    try await Task.sleep(nanoseconds: 150_000_000)
+    try assertInline("Settings")
+    try capture("settings-small")
+    guard let scroll = panels.surface(in:window)?.current?.scroller, scroll.hasVerticalScroller,
+          (scroll.documentView?.bounds.height ?? 0) > scroll.bounds.height else {
+        throw WaveError("Short windows need scrolling to reach all settings.")
+    }
+    window.setFrame(originalFrame, display:false)
+    window.host.layoutSubtreeIfNeeded()
     try escape()
     try assertInline("Command AI")
     try escape()
@@ -89,7 +145,20 @@ func testToolNavigation(_ manager: WorkspaceManager, window: WorkspaceWindow, te
         try await manager.perform(route, in: window)
         try await Task.sleep(nanoseconds: 220_000_000)
         try assertInline(title)
+        if route == "search" {
+            guard let page = panels.surface(in: window)?.current, let field = page.searchField(),
+                  window.makeFirstResponder(field), let editor = field.currentEditor() as? NSTextView else {
+                throw WaveError("Find cannot receive a query.")
+            }
+            editor.insertText("not found", replacementRange: editor.selectedRange())
+            try await Task.sleep(nanoseconds: 180_000_000)
+            try await manager.perform("search", in: window)
+            guard panels.surface(in: window)?.current === page, field.stringValue == "not found" else {
+                throw WaveError("Repeating Find lost the search query.")
+            }
+        }
         try capture(route)
+        try await checkCompact(route)
         manager.dispatch("close-block", in: window)
         guard !panels.isPresented(in: window), window.firstResponder === terminal else {
             throw WaveError("Command-W did not close the tool first.")
