@@ -2,7 +2,7 @@
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -320,12 +320,59 @@ function stopAppProcesses(appProcess, userDataDir) {
   }
 }
 
+async function linuxProfileUpgrade(root, version) {
+  if (!shouldUpgradeSmoke || !["1.8.0", "1.8.1"].includes(version)) fail(Scope, "invalid Linux upgrade invocation");
+  verifyLinuxTree(root, process.arch, { name: "genieterm", productName: "GenieTerm", version });
+  requireSandbox = true;
+  const profile = path.join(process.env.RUNNER_TEMP, "gt-upgrade");
+  const settings = path.join(profile, "config/settings.json");
+  const db = path.join(profile, "data/db/waveterm.db");
+  const snapshot = path.join(profile, "expected-ids.json");
+  const sql = (q) => execFileSync("sqlite3", ["-readonly", "-batch", db, q], { encoding: "utf8" }).trim();
+  const marker = () => sql(`SELECT json_extract(data, '$.meta."onboarding:lastversion"') FROM db_client;`);
+  const ids = () => ["workspace", "tab", "block"].map((table) => sql(`SELECT oid FROM db_${table} ORDER BY oid;`));
+  const previous = version === "1.8.0";
+  if (previous) {
+    mkdirSync(profile);
+    mkdirSync(path.dirname(settings));
+    writeFileSync(settings, JSON.stringify({ "term:fontsize": 17, "autoupdate:enabled": false }));
+  } else {
+    expect(marker()).toBe("v1.8.0");
+  }
+  await withPackagedWindow(root, profile, async (page) => {
+    await checkWindowContent(page);
+    if (previous) {
+      await page.getByRole("button", { name: "Skip", exact: true }).click();
+      await page.getByText("Welcome to GenieTerm", { exact: true }).waitFor({ state: "hidden" });
+    } else {
+      const modal = page.locator(".modal").filter({ has: page.getByText("GenieTerm 1.8.1", { exact: true }) });
+      await modal.getByText("Linux updates match your installation", { exact: true }).waitFor();
+      const copy = await modal.innerText();
+      expect(copy).toMatch(/AppImage/);
+      expect(copy).toMatch(/\.deb/);
+      expect(copy).not.toMatch(/macOS|Native|DMG|Windows|\.exe/i);
+      await modal.getByRole("button", { name: "Close", exact: true }).click();
+      await modal.waitFor({ state: "hidden" });
+    }
+    await page.waitForFunction(() => window.term?.terminal?.options.fontSize === 17, null, { timeout: 15000 });
+    await expect.poll(marker).toBe(`v${version}`);
+  });
+  expect(JSON.parse(readFileSync(settings))).toMatchObject({ "term:fontsize": 17, "autoupdate:enabled": false });
+  const actual = ids();
+  expect(actual.every(Boolean)).toBe(true);
+  if (previous) writeFileSync(snapshot, JSON.stringify(actual));
+  else expect(actual).toEqual(JSON.parse(readFileSync(snapshot)));
+  log(`Debian ${version} verified with sandbox, profile IDs, version marker and rendered settings`);
+}
+
 async function main() {
   if (process.platform === "linux" && process.argv.includes("--linux-installed")) {
     const root = process.argv[process.argv.indexOf("--linux-installed") + 1];
     if (!root || !shouldWindowSmoke) {
       fail(Scope, "Linux usage: --window-smoke --linux-installed /opt/GenieTerm (run under xvfb-run)");
     }
+    const upgrade = process.argv.find((arg) => arg.startsWith("--linux-real-profile="));
+    if (upgrade) return linuxProfileUpgrade(root, upgrade.split("=")[1]);
     verifyLinuxTree(root, process.arch);
     requireSandbox = true;
     await windowSmoke(root);

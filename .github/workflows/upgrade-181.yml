@@ -1,0 +1,75 @@
+name: Public Desktop installer upgrades 1.8.0 to 1.8.1
+
+on:
+    push:
+        branches: [codex/verify-181-upgrade]
+
+permissions:
+    contents: read
+
+jobs:
+    windows:
+        name: Windows x64 NSIS upgrade
+        runs-on: windows-latest
+        timeout-minutes: 25
+        steps:
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+              with:
+                  node-version: 22
+                  cache: npm
+            - name: Install verifier dependencies
+              shell: bash
+              run: |
+                  git config --global url.https://github.com/.insteadof ssh://git@github.com/
+                  git config --global --add url.https://github.com/.insteadof git@github.com:
+                  npm ci --ignore-scripts --no-audit --no-fund
+            - name: Verify the public installers, ZIP and update manifest
+              run: |
+                  node scripts/181-download.mjs win32
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  7z x make/GenieTerm-win32-x64-1.8.1.zip -omake/win-unpacked
+            - name: Install, launch, save a workspace, upgrade and uninstall
+              run: node scripts/verify-windows-package.mjs make --window-smoke --upgrade-from=make/GenieTerm-win32-x64-1.8.0.exe
+
+    linux-deb:
+        name: Public deb upgrade on Ubuntu 24.04 x64
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+              with:
+                  node-version: 22
+            - name: Install verifier dependencies
+              run: |
+                  git config --global url.https://github.com/.insteadof ssh://git@github.com/
+                  git config --global --add url.https://github.com/.insteadof git@github.com:
+                  npm ci --ignore-scripts --no-audit --no-fund
+                  sudo apt-get update
+                  sudo apt-get install -y xvfb xauth desktop-file-utils sqlite3
+            - name: Download both verified public Debian packages
+              run: node scripts/181-download.mjs linux
+            - name: Install 1.8.0, upgrade in place to 1.8.1 and launch each version
+              run: |
+                  set -euo pipefail
+                  for v in 1.8.0 1.8.1; do
+                      sudo apt-get install -y "./make/GenieTerm-linux-x64-${v}.deb"
+                      test "$(dpkg-query -W -f='${Version}' genieterm)" = "$v"
+                      test "$(readlink -f /usr/bin/genieterm)" = /opt/GenieTerm/genieterm
+                      desktop-file-validate /usr/share/applications/genieterm.desktop
+                      if [ -e /etc/apparmor.d/abi/4.0 ]; then
+                          test -f /etc/apparmor.d/genieterm
+                          sudo apparmor_parser --preprocess /etc/apparmor.d/genieterm > /dev/null
+                      fi
+                      xvfb-run -a node scripts/verify-installed-app.mjs --upgrade-smoke --linux-installed /opt/GenieTerm --linux-real-profile="$v"
+                  done
+            - name: Uninstall and check cleanup
+              run: |
+                  sudo apt-get remove -y genieterm
+                  test ! -e /usr/bin/genieterm
+                  test ! -e /etc/apparmor.d/genieterm

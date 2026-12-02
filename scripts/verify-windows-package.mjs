@@ -180,7 +180,7 @@ async function runTerminalCommand(page, command, expectedOutput) {
   );
 }
 
-async function windowSmoke(executablePath, { profileDir, longHomes = false, onReady } = {}) {
+async function windowSmoke(executablePath, { profileDir, longHomes = false, onReady, upgraded = false } = {}) {
   const isolatedHome = profileDir || mkdtempSync(path.join(tmpdir(), "genieterm-windows-smoke-"));
   mkdirSync(isolatedHome, { recursive: true });
   const settingsHome = longHomes
@@ -273,10 +273,11 @@ async function windowSmoke(executablePath, { profileDir, longHomes = false, onRe
           console.log(`[${Scope}] completed isolated first-run onboarding`);
         }
         if (
-          await candidate
+          !upgraded &&
+          (await candidate
             .getByText("What's new since your last update.", { exact: true })
             .isVisible()
-            .catch(() => false)
+            .catch(() => false))
         ) {
           await candidate
             .locator(".modal")
@@ -310,6 +311,21 @@ async function windowSmoke(executablePath, { profileDir, longHomes = false, onRe
           }))
       );
       fail(`GenieTerm terminal did not open; pages=${JSON.stringify(windows)}`);
+    }
+    if (upgraded) {
+      const notes = page.locator(".modal").filter({ hasText: "What's new since your last update." });
+      await notes.waitFor({ state: "visible" });
+      const text = await notes.innerText();
+      if (
+        !text.includes("GenieTerm 1.8.1") ||
+        !text.includes(".exe installer") ||
+        !text.includes("ZIP") ||
+        /Mac|Native|AppImage/.test(text)
+      )
+        fail("Unexpected Windows release highlights: " + text);
+      await notes.getByRole("button", { name: "Close", exact: true }).click();
+      await notes.waitFor({ state: "hidden" });
+      console.log(`[${Scope}] platform-specific What's New appeared after the upgrade`);
     }
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -515,6 +531,9 @@ async function installerSmoke(installerPath) {
   let smokeError;
   try {
     if (UpgradeFrom != null) {
+      // The older public app would otherwise start a second install while NSIS is under test.
+      mkdirSync(path.join(profileDir, "config"), { recursive: true });
+      writeFileSync(path.join(profileDir, "config", "settings.json"), JSON.stringify({ "autoupdate:enabled": false }));
       const previousInstall = spawnSync(path.resolve(UpgradeFrom), ["/S", `/D=${installDir}`], {
         windowsHide: true,
         timeout: 180000,
@@ -538,6 +557,7 @@ async function installerSmoke(installerPath) {
     await windowSmoke(installedExe, {
       profileDir,
       longHomes: UpgradeFrom == null,
+      upgraded: UpgradeFrom != null,
       onReady: UpgradeFrom != null ? (context) => verifyUpgradeProfile(context, workspaceName) : undefined,
     });
   } catch (error) {
