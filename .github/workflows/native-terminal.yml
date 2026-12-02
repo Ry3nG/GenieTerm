@@ -1,6 +1,8 @@
 name: Native terminal
 
 on:
+    push:
+        branches: [main]
     pull_request:
         paths:
             - "native/**"
@@ -15,6 +17,11 @@ on:
             - "Taskfile.yml"
             - ".github/workflows/native-terminal.yml"
     workflow_dispatch:
+    workflow_call:
+        outputs:
+            archiveSha:
+                description: SHA-256 of the verified Apple silicon ZIP.
+                value: ${{ jobs.macos.outputs.archiveSha }}
 
 permissions:
     contents: read
@@ -23,6 +30,8 @@ jobs:
     macos:
         runs-on: macos-latest
         timeout-minutes: 25
+        outputs:
+            archiveSha: ${{ steps.archive.outputs.sha }}
         env:
             RUSTUP_TOOLCHAIN: stable
         steps:
@@ -39,23 +48,29 @@ jobs:
               run: npm ci --ignore-scripts --no-audit --no-fund
             - name: Check request lifetimes and stream delivery
               run: go test ./pkg/wshutil ./pkg/streamclient ./pkg/wcore ./pkg/blockcontroller
-            - name: Build and test the native window with the repository helper
-              run: task native:test
             - name: Check benchmark driver and build window capture probe
               run: |
                   node --check native/tests/benchmark.mjs
+                  mkdir -p native/target
                   xcrun swiftc -O -parse-as-library native/tests/pixels.swift -o native/target/pixels
-            - name: Archive the tested preview and bundled SSH helpers
+            - name: Test, package and launch the native Apple silicon workspace
+              id: archive
               run: |
-                  cd native/target
-                  ditto -c -k --sequesterRsrc --keepParent 'GenieTerm Preview.app' 'GenieTerm-Preview.zip'
-                  shasum -a 256 GenieTerm-Preview.zip > SHA256SUMS
+                  set -euo pipefail
+                  task native:package
+                  if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
+                      git status --short
+                      echo "::error::Native packaging modified the checkout"
+                      exit 1
+                  fi
+                  ZIP="native/target/GenieTerm-native-darwin-arm64-$(node version.cjs).zip"
+                  SHA=$(shasum -a 256 "$ZIP" | cut -d ' ' -f1)
+                  echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+                  echo "sha=$SHA" >> "$GITHUB_OUTPUT"
             - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
               with:
-                  name: GenieTerm-Preview-macOS-${{ runner.arch }}
+                  name: genieterm-native-macos
                   retention-days: 30
                   if-no-files-found: error
                   compression-level: 0
-                  path: |
-                      native/target/GenieTerm-Preview.zip
-                      native/target/SHA256SUMS
+                  path: ${{ steps.archive.outputs.zip }}

@@ -82,6 +82,10 @@ jobs:
             - name: V1 gate
               run: node scripts/v1-gate.mjs
 
+    build-native:
+        name: Build native macOS (arm64)
+        uses: ./.github/workflows/native-terminal.yml
+
     build-macos:
         name: Build macOS (arm64 + x64)
         runs-on: macos-latest
@@ -411,12 +415,13 @@ jobs:
         name: Verify and publish GitHub Release
         outputs:
             imageSha: ${{ steps.verify.outputs.imageSha }}
-        needs: [preflight, build-macos, build-linux, linux-deb-ubuntu-2404, build-windows]
+        needs: [preflight, build-macos, build-native, build-linux, linux-deb-ubuntu-2404, build-windows]
         # Every release must contain verified packages for all supported platforms.
         if: >-
             !cancelled() &&
             needs.preflight.result == 'success' &&
             needs.build-macos.result == 'success' &&
+            needs.build-native.result == 'success' &&
             needs.build-linux.result == 'success' &&
             needs.linux-deb-ubuntu-2404.result == 'success' &&
             needs.build-windows.result == 'success'
@@ -453,9 +458,13 @@ jobs:
             # version, size, and sha512 against the payloads.
             - name: Verify release assets
               id: verify
+              env:
+                  NATIVE_SHA: ${{ needs.build-native.outputs.archiveSha }}
               run: |
                   set -euo pipefail
                   node scripts/verify-release-assets.mjs release-artifacts --windows
+                  NATIVE_ZIP="release-artifacts/genieterm-native-macos/GenieTerm-native-darwin-arm64-$(node version.cjs).zip"
+                  echo "$NATIVE_SHA  $NATIVE_ZIP" | sha256sum --check
                   DIGEST=$(sha256sum release-artifacts/genieterm-linux-x64/*.AppImage | cut -d ' ' -f 1)
                   echo "imageSha=$DIGEST" >> "$GITHUB_OUTPUT"
 

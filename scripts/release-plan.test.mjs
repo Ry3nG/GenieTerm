@@ -90,10 +90,17 @@ it("parallelizes builds while requiring all gates before tag creation and public
   const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8"));
   expect(workflow.on.workflow_dispatch.inputs.publish.default).toBe(false);
   const { jobs } = workflow;
-  for (const job of ["build-macos", "build-linux", "build-windows"]) {
+  for (const job of ["build-macos", "build-native", "build-linux", "build-windows"]) {
     expect(jobs[job].needs).toBeUndefined();
   }
-  for (const job of ["preflight", "build-macos", "build-linux", "linux-deb-ubuntu-2404", "build-windows"]) {
+  for (const job of [
+    "preflight",
+    "build-macos",
+    "build-native",
+    "build-linux",
+    "linux-deb-ubuntu-2404",
+    "build-windows",
+  ]) {
     expect(jobs.publish.needs).toContain(job);
     expect(jobs.publish.if).toContain(`needs.${job}.result == 'success'`);
   }
@@ -105,4 +112,6 @@ it("parallelizes builds while requiring all gates before tag creation and public
   expect(publish).toBeGreaterThan(tag);
   expect(steps[tag].if).toBe("needs.preflight.outputs.createTag == 'true'");
   expect(steps[publish].if).toBe("needs.preflight.outputs.publish == 'true'");
+  expect(jobs["build-native"].uses).toBe("./.github/workflows/native-terminal.yml");
+  expect(steps[verify].env.NATIVE_SHA).toBe("${{ needs.build-native.outputs.archiveSha }}");
 });

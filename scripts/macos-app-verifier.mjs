@@ -88,6 +88,25 @@ export function verifyHelperBinaries(scope, binDir) {
   }
 }
 
+function verifyDeploymentTargets(scope, appPath, binDir) {
+  const { productName, version } = MacAppExpectations;
+  const executable = path.join(appPath, "Contents", "MacOS", productName);
+  const framework = path.join(appPath, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework");
+  const arches = run(scope, "lipo", ["-archs", executable]).split(/\s+/);
+  for (const arch of arches) {
+    const suffix = arch === "x86_64" ? "x64" : arch;
+    const server = path.join(binDir, `wavesrv.${suffix}`);
+    const helper = path.join(binDir, `genie-${version}-darwin.${suffix}`);
+    for (const binary of [executable, framework, server, helper]) {
+      const commands = run(scope, "otool", ["-arch", arch, "-l", binary]);
+      const minimum = commands.match(/^\s*minos\s+([\d.]+)\s*$/m)?.[1];
+      if (!minimum || !/^(12\.\d+(\.\d+)?|13\.0(\.0)?)$/.test(minimum)) {
+        fail(scope, `${binary} (${arch}) has incompatible target: ${minimum ?? "unknown"}`);
+      }
+    }
+  }
+}
+
 export function verifyMacAppBundle(scope, appPath) {
   const { appId, productName, version } = MacAppExpectations;
   const plistPath = path.join(appPath, "Contents", "Info.plist");
@@ -100,6 +119,7 @@ export function verifyMacAppBundle(scope, appPath) {
     ["CFBundleIdentifier", appId],
     ["CFBundleShortVersionString", version],
     ["CFBundleVersion", version],
+    ["LSMinimumSystemVersion", "13.0.0"],
   ];
   for (const [key, expected] of checks) {
     const actual = readPlist(scope, plistPath, key);
@@ -113,6 +133,7 @@ export function verifyMacAppBundle(scope, appPath) {
   const binDir = path.join(appPath, "Contents", "Resources", "app.asar.unpacked", "dist", "bin");
   verifyDirectory(scope, binDir, "unpacked helper binary directory");
   verifyHelperBinaries(scope, binDir);
+  verifyDeploymentTargets(scope, appPath, binDir);
   verifyMacCodeSignature(scope, appPath);
 }
 

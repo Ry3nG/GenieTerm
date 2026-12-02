@@ -31,12 +31,21 @@ class Probe(http.server.BaseHTTPRequestHandler):
         content = json.dumps({"summary": "Current directory", "proposals": [
             {"command": "pwd", "explanation": "Show the working directory."}
         ]})
+        held = False
         if b"command not found: hi" in request and b"127" in request:
+            hold = self.server.fix_received.with_suffix(".hold")
+            held = hold.exists()
             self.server.fix_received.touch()
+            until = time.monotonic() + 10
+            while held and hold.exists() and time.monotonic() < until:
+                time.sleep(0.01)
             content = json.dumps({"summary": "zsh could not find a command named hi.", "proposals": [
                 {"command": "printf 'hello\\n'", "explanation": "Print a greeting."}
             ]})
-        self.wfile.write(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            self.wfile.write(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
+        if held:
+            self.server.fix_received.with_suffix(".done").touch()
 
     def do_GET(self):
         self.send_response(200)

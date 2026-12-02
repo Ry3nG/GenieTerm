@@ -56,6 +56,7 @@ function writeMetadata(dir, platform, arch, version = Pkg.version) {
     return { url, size: content.length, sha512: createHash("sha512").update(content).digest("base64") };
   });
   const metadata = { version, files, path: files[0].url, sha512: files[0].sha512 };
+  if (platform === "mac") metadata.minimumSystemVersion = "22.0.0";
   for (const channel of getUpdateChannels(version)) {
     write(path.join(dir, getMetadataFileName(channel, platform, arch)), YAML.stringify(metadata));
   }
@@ -310,6 +311,47 @@ describe("Linux update metadata and release assets", () => {
     rmSync(path.join(dir, "unexpected.rpm"));
     rmSync(path.join(dir, "linux-arm64", `GenieTerm-linux-arm64-${Pkg.version}.deb`));
     expect(run().stderr).toContain("missing release assets");
+  });
+});
+
+describe("Native Mac release", () => {
+  const name = `GenieTerm-native-darwin-arm64-${Pkg.version}.zip`;
+
+  it("sets the Darwin kernel floor even when a desktop manifest needs no deduplication", () => {
+    const { dir, run } = makeReleaseAssets(true);
+    const metadataDir = path.join(dir, "mac");
+    const file = path.join(metadataDir, getMetadataFileName(getUpdateChannels(Pkg.version)[0], "mac"));
+    const metadata = YAML.parse(readFileSync(file, "utf8"));
+    write(file, YAML.stringify({ ...metadata, minimumSystemVersion: "13.0.0" }));
+    expect(run().stderr).toContain("must require Darwin 22.0.0");
+    const normalized = spawnSync(process.execPath, ["scripts/normalize-update-metadata.mjs", metadataDir]);
+    expect(normalized.status).toBe(0);
+    expect(YAML.parse(readFileSync(file, "utf8"))).toEqual(metadata);
+    expect(run().status).toBe(0);
+  });
+
+  it("requires the native archive without a desktop blockmap from 1.8 onward", () => {
+    const { dir, run } = makeReleaseAssets(true);
+    write(path.join(dir, "mac", name + ".blockmap"), "unexpected");
+    expect(run().stderr).toContain("unexpected release assets");
+    rmSync(path.join(dir, "mac", name + ".blockmap"));
+    rmSync(path.join(dir, "mac", name));
+    expect(run().stderr).toContain(`missing release assets: ${name}`);
+    const previous = getExpectedReleaseAssets({ productName: Pkg.productName, version: "1.7.4" });
+    expect(previous.required).not.toContain("GenieTerm-native-darwin-arm64-1.7.4.zip");
+  });
+
+  it("rejects a native payload even if all desktop channels agree and its hash is correct", () => {
+    const { dir, run } = makeReleaseAssets(true);
+    const content = readFileSync(path.join(dir, "mac", name));
+    const sha512 = createHash("sha512").update(content).digest("base64");
+    for (const channel of getUpdateChannels(Pkg.version)) {
+      const file = path.join(dir, "mac", getMetadataFileName(channel, "mac"));
+      const metadata = YAML.parse(readFileSync(file, "utf8"));
+      metadata.files.unshift({ url: name, size: content.length, sha512 });
+      write(file, YAML.stringify({ ...metadata, path: name, sha512 }));
+    }
+    expect(run().stderr).toContain("must contain only GenieTerm-darwin-");
   });
 });
 

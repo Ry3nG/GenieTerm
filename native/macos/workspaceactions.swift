@@ -98,6 +98,9 @@ extension WorkspaceManager {
             let item = NSMenuItem()
             item.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
             NSApp.sendAction(#selector(NSResponder.performTextFinderAction(_:)), to: nil, from: item)
+        case "whatsnew":
+            guard let notes = NativeReleaseNotes.bundled() else { throw Self.failure("Release notes are unavailable.") }
+            notes.show(in: window)
         case "tour":
             let terminal = tab.layout.leaves.compactMap(\.blockID).compactMap { tab.panes[$0] }.first { $0.terminal != nil }
             let source = pane.terminal != nil ? pane : terminal ?? pane

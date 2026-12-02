@@ -2,7 +2,7 @@
 
 # Native macOS workspace
 
-GenieTerm 1.8 Preview is a separately installed macOS workspace. It uses AppKit for the window and SwiftUI for in-window tools. Rust runs the Alacritty terminal, tracks shell commands, searches scrollback and indexes CSV tables. The Go workspace server and remote helpers share the GenieTerm 1.7.4 protocol and manage sessions, files, connection profiles and AI requests.
+GenieTerm 1.8 includes a separately installed native workspace for Apple silicon Macs running macOS 13 or later. It uses AppKit for the window and SwiftUI for in-window tools. Rust runs the Alacritty terminal, tracks shell commands, searches scrollback and indexes CSV tables. The Go workspace server and remote helpers use the same version and protocol as GenieTerm Desktop and manage sessions, files, connection profiles and AI requests.
 
 ## Build and open
 
@@ -14,7 +14,13 @@ task native:run
 task native:test
 ```
 
-The local build produces `native/target/GenieTerm Preview.app`, ad-hoc signed for the build machine. It uses the CPU architecture of the build host and targets macOS 12 or newer. Task builds the server and helpers from this checkout. Set `GENIETERM_NATIVE_SERVER` and `GENIETERM_NATIVE_HELPER` to override the local binaries. The bundle includes helper payloads for macOS, Linux and Windows hosts. The Native terminal workflow tests the bundle with loopback SSH and provides a zipped preview and SHA-256 digest for 30 days. Stable downloads and update feeds remain on GenieTerm 1.7.4.
+The local build produces `native/target/GenieTerm Native.app`. Task builds the server and helpers from this checkout. The bundle includes helper payloads for macOS, Linux and Windows hosts. Run `task native:package` on Apple silicon to test the workspace with loopback SSH, archive the app and verify its contents and launch after extraction.
+
+## Install and update
+
+Download the native arm64 ZIP from the [latest stable release](https://github.com/Ry3nG/GenieTerm/releases/latest). Quit any running native or Preview copy before moving the extracted app to Applications. The bundle is ad-hoc signed and has no Apple notarization. Desktop and Native have independent installations and profiles. Installing Native leaves Desktop and its automatic updates in place.
+
+Native can check for stable releases automatically. Choose Check for Updates to check manually and download the matching native ZIP. Its SHA-256 digest is verified before you replace the app yourself. After an upgrade, release highlights open once inside the workspace. Reopen them from Help → What's New.
 
 | Action | Shortcut |
 | --- | --- |
@@ -39,7 +45,7 @@ History and SSH open at the right edge, workspaces at the left. Settings uses th
 
 The widgets bar starts collapsed. Use Tools or the Workspace section in Settings to show it. Custom tools also appear in Tools when the bar is hidden. Widget definitions containing commands, scripts or other unfamiliar settings require review before opening. Local and SSH shell panes can switch connection in place. A shell with custom start commands, scripts or environment opens a new pane to avoid applying those settings to a different host.
 
-### Preview build 5
+### Keyboard and compact windows
 
 Back restores the Command AI input and its selection after context review. Opening a tool keeps delayed terminal updates from taking keyboard focus. In the command palette and workspace lists, use the arrow keys and Return to choose a result. Find keeps the active match highlighted when the terminal resizes. Very short windows allow scrolling to reach tool actions.
 
@@ -49,7 +55,7 @@ The window tests exercise a Chinese draft and text selection, lost focus, settin
 
 ## Profile and session lifecycle
 
-The default profile lives in `~/Library/Application Support/GenieTerm Native`. The 0.2.x prototype profile is reused if it exists. Otherwise, first launch offers an import if a desktop workspace database is present. Quit the desktop app first. The import holds the source lock, checks both database schema versions and prepares a new profile in a temporary directory. It copies windows, workspaces, tabs, layouts, blocks, retained terminal files, command history, settings, themes and connection definitions. It publishes the result with a directory move. Profiles with differing database versions and an existing native destination are rejected.
+The default profile lives in `~/Library/Application Support/GenieTerm Native`. An existing Preview or 0.2.x profile is reused in place. Otherwise, first launch offers an import if a desktop workspace database is present. Quit the desktop app first. The import holds the source lock, checks both database schema versions and prepares a new profile in a temporary directory. It copies windows, workspaces, tabs, layouts, blocks, retained terminal files, command history, settings, themes, custom tools and connection definitions. It publishes the result with a directory move. Profiles with differing database versions and an existing native destination are rejected.
 
 The copy gets a new client identity. Existing sessions belong to the original application. Imported shells start fresh and imported command blocks require an explicit Reconnect. Saved passwords and API keys require re-entry. Native secret storage encrypts the server file with a per-profile key in the login Keychain. For development, use `GENIETERM_NATIVE_HOME` for an isolated directory. `--tabs N` creates a temporary profile unless this variable is set.
 
@@ -73,7 +79,7 @@ Only visible terminal panes draw. Others keep processing output. The tab cache r
 
 ### Limits and unverified cases
 
-- Release signing, notarization, public downloads and automatic updates for this bundle need a separate distribution channel. Only the arm64 desktop build has been exercised. The shipped desktop app also has platform-specific integrations and release onboarding.
+- Native is distributed only for Apple silicon. The ZIP is ad-hoc signed. Neither Apple notarization nor unattended installation is available.
 - Per-host overrides are available in connections.json. Block preferences override host and global terminal settings. Completion respects a global or host opt-out. Some shortcuts, widgets, settings and the Quick Start still differ from the stable desktop UI. zsh reports its edited buffer. For shells without buffer reporting the client stops offering completions after an unrecognized editing sequence.
 - UTF-8 editing is limited to 10 MiB. Larger text uses 64 KiB read-only pages with cancelable, case-sensitive literal search across page boundaries. Switching editor modes keeps text and selection and resets undo. Mixed line endings use TextKit. Rich Markdown is limited to 512 KiB. SSH images are limited to 8 MiB each and 32 MiB per preview. Unsupported references show alternative text. Remote metadata checks cannot atomically exclude concurrent path replacement. CSV tables wider than 512 columns fall back to text.
 - WebKit loads on demand for browser and VDOM blocks, advanced code editing and Mermaid rendering. VDOM applications require a live owner process for interaction. System media previews depend on Quick Look support.
@@ -87,7 +93,7 @@ Use the same Mac, a logged-in desktop and release builds of both apps. The drive
 task native:build
 xcrun swiftc -O -parse-as-library native/tests/pixels.swift -o native/target/pixels
 node native/tests/benchmark.mjs \
-  --native 'native/target/GenieTerm Preview.app' \
+  --native 'native/target/GenieTerm Native.app' \
   --electron /Applications/GenieTerm.app \
   --tabs 1,10 --runs 3 \
   --out artifacts/native-workspace/verified.json

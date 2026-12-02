@@ -17,8 +17,9 @@ func showCommandAI(ctx: ToolContext, mode: String, command: CommandMark? = nil, 
     terminal?.suggestions?.dismiss()
     let selection = fromToolbar ? "" : String((terminal?.selectedText ?? "").prefix(4000))
     let output = captured.map { String($0.suffix(8000)) } ?? target.flatMap { terminal?.output(of:$0,limit:8000) }
-    ToolPanels.shared.show("Command AI", size:NSSize(width:740, height:350), in:ctx.anchor) {
-        AIComposer(ctx:ctx, close:$0, mode:mode, command:target, captured:output, initialSelection:selection)
+    let page = ToolPage("Command AI", size:NSSize(width:740, height:350), anchor:ctx.anchor)
+    ToolPanels.shared.show(page) {
+        AIComposer(ctx:ctx, page:page, close:$0, mode:mode, command:target, captured:output, initialSelection:selection)
     }
 }
 
@@ -43,6 +44,7 @@ struct CommandAIOptions {
 @MainActor
 struct AIComposer: View {
     let ctx: ToolContext
+    weak var page: ToolPage?
     let close: () -> Void
     @State var mode: String
     var command: CommandMark?
@@ -71,6 +73,13 @@ struct AIComposer: View {
     @State private var output = ""
     @State private var initialCwd = ""
 
+    // An older request or key equivalent can arrive after Fix was reopened
+    // on the same shell. A title or anchor alone cannot identify its owner.
+    private var isCurrent: Bool {
+        guard let page, let window = page.bodyView?.window, page.anchor?.window === window else { return false }
+        return ToolPanels.shared.surface(in:window)?.current === page
+    }
+
     private func request() -> ToolData {
         var context: ToolData = ["connection":ctx.host, "cwd":mode == "compose" ? ctx.cwd : initialCwd,
             "shell":ctx.terminal?.screen?.shell ?? ""]
@@ -98,7 +107,7 @@ struct AIComposer: View {
     }
 
     private func run(prepare: Bool) {
-        guard loaded, busy == nil, prepare || canAsk else { return }
+        guard isCurrent, loaded, busy == nil, prepare || canAsk else { return }
         preparing = prepare
         copied = nil
         confirming = nil
@@ -108,14 +117,10 @@ struct AIComposer: View {
         let data = request()
         let text = prompt
         error = ""
-        let owner = ctx.anchor?.window
-        let source = owner.flatMap { ToolPanels.shared.surface(in:$0)?.current }
-        busy = Task { [weak owner, weak source] in
+        busy = Task {
             defer {
                 busy = nil
-                if !prepare, let owner, let source, ToolPanels.shared.surface(in:owner)?.current === source {
-                    promptFocused = true
-                }
+                if !prepare, isCurrent { promptFocused = true }
             }
             do {
                 let result = try await ctx.client.rpc(prepare ? "commandaipreview" : "commandairun", data) as? ToolData ?? [:]
@@ -123,9 +128,7 @@ struct AIComposer: View {
                 if prepare {
                     let preview = [result["destination"],result["system"],result["message"]]
                         .compactMap { $0 as? String }.joined(separator:"\n\n")
-                    guard let window = owner, let page = source,
-                          ToolPanels.shared.surface(in:window)?.current === page,
-                          page.title == "Command AI" && page.anchor === ctx.anchor else { return }
+                    guard isCurrent else { return }
                     // The editor stays live while a local preview is prepared. Never
                     // display a preview of a draft that has since changed.
                     guard text == prompt else {
@@ -159,14 +162,14 @@ struct AIComposer: View {
     }
 
     private func cancel() {
-        guard let busy else { return }
+        guard let busy, !busy.isCancelled else { return }
         let id = requestID
         busy.cancel()
         Task { _ = try? await ctx.client.rpc("commandaicancel", id) }
     }
 
     private func accept(_ text: String, run: Bool, reviewed: Bool = false) {
-        guard busy == nil else { return }
+        guard isCurrent, busy == nil else { return }
         if run && !reviewed && CommandRuntime.shared.classify(text).level == "danger" {
             confirming = text
             return
@@ -212,15 +215,13 @@ struct AIComposer: View {
     }
 
     private func settings() {
-        if let window = ctx.anchor?.window,
-           let page = ToolPanels.shared.surface(in:window)?.current {
-            page.onReveal = { [weak page] in
-                page?.onReveal = nil
-                error = ""
-                promptFocused = true
-                loaded = false
-                refresh += 1
-            }
+        guard let page, isCurrent else { return }
+        page.onReveal = { [weak page] in
+            page?.onReveal = nil
+            error = ""
+            promptFocused = true
+            loaded = false
+            refresh += 1
         }
         var block = ctx.block
         var meta = ctx.meta
@@ -321,9 +322,8 @@ struct AIComposer: View {
     private func initialize() async {
         // AppKit may handle a key equivalent before an embedded SwiftUI
         // button. Route it only to the active page in this window.
-        if let window = ctx.anchor?.window,
-           let page = ToolPanels.shared.surface(in:window)?.current,
-           page.title == "Command AI", page.anchor === ctx.anchor {
+        if let page {
+            page.onClose = cancel
             page.reviewContext = { run(prepare:true) }
             page.onEscape = {
                 guard confirming != nil else { return false }
@@ -341,7 +341,7 @@ struct AIComposer: View {
             initialCwd = mark.flatMap { $0.directory.isEmpty ? nil : URL(string:$0.directory)?.path } ?? ctx.cwd
             if mode == "compose" { prompt = ctx.terminal?.promptInput?.text ?? "" }
             selection = initialSelection
-            promptFocused = true
+            promptFocused = isCurrent
         }
         do {
             let config = try await ctx.client.rpc("getfullconfig", NSNull()) as? ToolData ?? [:]
@@ -369,7 +369,6 @@ struct AIComposer: View {
                 proposals = []; previous = []; summary = ""; confirming = nil; error = ""
             }
             .task(id:refresh) { await initialize() }
-            .onDisappear(perform: cancel)
     }
 }
 

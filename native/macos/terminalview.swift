@@ -194,7 +194,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
     private var wave: WaveTerminal?
     private var wake: ScreenWake?
     private(set) var screen: Screen?
-    private(set) var windowTitle = "GenieTerm Preview"
+    private(set) var windowTitle = "GenieTerm"
     private(set) var tabTitle = "Terminal"
     var titleChanged: (() -> Void)?
     var presentTool: ((String) -> Void)?
@@ -439,7 +439,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
             do { try await channel.start() } catch {
                 guard wave === channel else { return }
                 tabTitle = error.localizedDescription
-                windowTitle = "GenieTerm Preview — " + tabTitle
+                windowTitle = "GenieTerm — " + tabTitle
                 titleChanged?()
             }
         }
@@ -507,7 +507,7 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
         defer { gt_free_string(json) }
         lastRead = ProcessInfo.processInfo.systemUptime
         guard let next = try? decoder.decode(Screen.self, from: Data(bytes: json, count: strlen(json))) else {
-            windowTitle = "GenieTerm Preview — Invalid terminal snapshot"
+            windowTitle = "GenieTerm — Invalid terminal snapshot"
             if window.firstResponder === self { window.title = windowTitle }
             return
         }
@@ -529,15 +529,15 @@ final class TerminalView: NSView, NSTextInputClient, NSMenuItemValidation, NSVie
             old?.latest?.exitcode != next.latest?.exitcode || old?.exit != next.exit || old?.directory != next.directory {
             if let reason = next.exit {
                 tabTitle = reason.isEmpty ? "Session ended" : reason
-                windowTitle = "GenieTerm Preview — " + tabTitle
+                windowTitle = "GenieTerm — " + tabTitle
             } else if let command = next.latest, !command.text.isEmpty {
                 let text = command.text.components(separatedBy: .controlCharacters).joined(separator: " ")
                 let status = command.running ? "running" : command.exitcode.map { "exit " + String($0) }
                 tabTitle = String(text.prefix(48))
-                windowTitle = "GenieTerm Preview — " + String(text.prefix(100)) + (status.map { "  ·  " + $0 } ?? "")
+                windowTitle = "GenieTerm — " + String(text.prefix(100)) + (status.map { "  ·  " + $0 } ?? "")
             } else {
                 tabTitle = "Terminal"
-                windowTitle = "GenieTerm Preview"
+                windowTitle = "GenieTerm"
             }
             if window.firstResponder === self { window.title = windowTitle }
             titleChanged?()

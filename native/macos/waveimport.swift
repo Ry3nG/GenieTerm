@@ -40,7 +40,7 @@ enum WaveImport {
         let lock = open(data.appendingPathComponent("wave.lock").path, O_RDONLY | O_CLOEXEC)
         guard lock >= 0 else { throw WaveError("Cannot open the GenieTerm profile lock.") }
         defer { close(lock) }
-        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw WaveError("Quit GenieTerm before importing its profile.") }
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw WaveError("Quit GenieTerm Desktop before importing its profile.") }
 
         try Task.checkCancellation()
         let parent = destination.deletingLastPathComponent()
@@ -92,10 +92,22 @@ enum WaveImport {
         }
         try copyRows(into: dbDir, from: stage)
         try migrateHistory(from: data, to: newData)
-        for file in ["settings.json", "connections.json", "termthemes.json"] {
-            let original = config.appendingPathComponent(file)
+        // The server merges section/*.json with section.json. Copy both so
+        // imported host overrides and custom tools resolve as on Desktop.
+        for section in ["settings", "connections", "termthemes", "widgets"] {
+            let original = config.appendingPathComponent(section + ".json")
             if fm.fileExists(atPath: original.path) {
-                try copyFile(from: original, to: newConfig.appendingPathComponent(file))
+                try copyFile(from: original, to: newConfig.appendingPathComponent(original.lastPathComponent))
+            }
+            let parts = config.appendingPathComponent(section)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: parts.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            let folder = newConfig.appendingPathComponent(section)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            for name in try fm.contentsOfDirectory(atPath: parts.path) where name.hasSuffix(".json") {
+                let file = parts.appendingPathComponent(name)
+                if fm.fileExists(atPath: file.path, isDirectory: &isDir), isDir.boolValue { continue }
+                try copyFile(from: file, to: folder.appendingPathComponent(name))
             }
         }
     }
@@ -222,7 +234,7 @@ final class ProfileWelcome: NSObject, ObservableObject, NSWindowDelegate {
                               backing: .buffered, defer: false)
         self.window = window
         window.isReleasedWhenClosed = false
-        window.title = "GenieTerm Preview"
+        window.title = "GenieTerm"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.backgroundColor = Chrome.panel
@@ -285,18 +297,18 @@ private struct WelcomeView: View {
             HStack(spacing: 14) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 62, height: 62).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Welcome to GenieTerm Preview").font(.system(size: 22, weight: .semibold))
-                    Text("Preview uses a separate profile. Your original stays unchanged.")
+                    Text("Welcome to GenieTerm").font(.system(size: 22, weight: .semibold))
+                    Text("The native app uses a separate profile. Your original stays unchanged.")
                         .foregroundColor(Color(nsColor: Chrome.secondary))
                 }
             }
             VStack(alignment: .leading, spacing: 8) {
-                Label("Existing GenieTerm profile", systemImage: "rectangle.stack").font(.headline)
+                Label("Existing Desktop profile", systemImage: "rectangle.stack").font(.headline)
                 Text((page.data.path as NSString).abbreviatingWithTildeInPath)
                     .font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle).help(page.data.path)
                 Divider()
-                Text("Quit GenieTerm to copy layouts, terminal output, command history, settings, themes and connection profiles.")
+                Text("Quit GenieTerm Desktop to copy layouts, terminal output, history, settings, themes, custom tools and connections.")
                 Text("Shells start new sessions. Command blocks wait for Reconnect. You’ll need to enter stored passwords and API keys again.").foregroundStyle(.secondary)
             }.fixedSize(horizontal: false, vertical: true).padding(16)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: Chrome.raised)))
@@ -310,9 +322,11 @@ private struct WelcomeView: View {
             HStack(spacing: 10) {
                 Button("Quit", action: page.quit).keyboardShortcut(.cancelAction)
                 Spacer()
-                Button(page.error.isEmpty ? "Import a Copy" : "Retry Import") { page.select(copy: true) }
+                Button("Start Fresh") { page.select(copy: false) }
+                    .help("Skip this one-time import and open an empty native workspace")
                     .disabled(page.progress != nil)
-                Button("Start Fresh") { page.select(copy: false) }.keyboardShortcut(.defaultAction)
+                Button(page.error.isEmpty ? "Import a Copy" : "Retry Import") { page.select(copy: true) }
+                    .keyboardShortcut(.defaultAction)
                     .disabled(page.progress != nil)
             }
         }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity)

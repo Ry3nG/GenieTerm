@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 let count = try launchTabCount()
                 let client = WaveClient()
+                let existingProfile = FileManager.default.fileExists(atPath: client.dataDirectory.appendingPathComponent("db/waveterm.db").path)
                 let welcome = WaveImport.welcome(for: client)
                 defer { welcome?.close() }
                 if let welcome {
@@ -46,12 +47,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try await workspace.start(tabCount: count)
                 try Task.checkCancellation()
                 NSApp.activate(ignoringOtherApps: true)
+                if let window = workspace.current, let notes = NativeReleaseNotes.bundled() {
+                    notes.didLaunch(in: window, directory: client.dataDirectory, existingProfile: existingProfile)
+                }
+                NativeUpdater.shared.start(workspace)
             } catch is CancellationError {
                 requestQuit()
             } catch {
                 guard !quitting else { return }
                 if Task.isCancelled { requestQuit(); return }
-                fputs("GenieTerm Preview: " + error.localizedDescription + "\n", stderr)
+                fputs("GenieTerm: " + error.localizedDescription + "\n", stderr)
                 NSAlert(error: error).runModal()
                 requestQuit()
             }
@@ -107,6 +112,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func invoke(_ item: NSMenuItem) {
         guard let name = item.representedObject as? String else { return }
+        if name == "updates" {
+            if let window = manager?.current { NativeUpdater.shared.show(in: window.host) }
+            return
+        }
         if name == "close-block", let panel = NSApp.keyWindow, !(panel is WorkspaceWindow) {
             panel.performClose(item)
             return
@@ -131,13 +140,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.target = self
             return item
         }
-        let app = submenu("GenieTerm Preview")
-        app.addItem(withTitle: "About GenieTerm Preview", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let app = submenu("GenieTerm")
+        app.addItem(withTitle: "About GenieTerm", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        command(app, "Check for Updates…", "updates")
         app.addItem(.separator())
         command(app, "Settings…", "settings", ",")
         app.addItem(.separator())
-        app.addItem(withTitle: "Hide GenieTerm Preview", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        app.addItem(withTitle: "Quit GenieTerm Preview", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: "Hide GenieTerm", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Quit GenieTerm", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         let file = submenu("File")
         command(file, "New Terminal", "terminal", "n")
@@ -211,6 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let help = submenu("Help")
         command(help, "Quick Start", "help", "?")
         command(help, "Feature Tour", "tour")
+        command(help, "What's New", "whatsnew")
         NSApp.helpMenu = help
         return bar
     }

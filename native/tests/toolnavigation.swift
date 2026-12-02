@@ -59,6 +59,14 @@ func testToolNavigation(_ manager: WorkspaceManager, window: WorkspaceWindow, te
                           isARepeat: false, keyCode: 53) else { throw WaveError("No Escape event") }
         NSApp.sendEvent(event)
     }
+    guard let notes = NativeReleaseNotes(version: "1.8.0", markdown: "# GenieTerm 1.8\n\nNew release\n\n## Native on Mac\n\n- Inline tools"),
+          notes.summary == "New release", notes.highlights == ["Inline tools"] else { throw WaveError("Missing release highlights.") }
+    let noteDirectory = manager.client.dataDirectory
+    notes.didLaunch(in: window, directory: noteDirectory, existingProfile: true)
+    try assertInline("What's New")
+    try escape()
+    notes.didLaunch(in: window, directory: noteDirectory, existingProfile: true)
+    guard !panels.isPresented(in: window) else { throw WaveError("What's New reopened after dismissal.") }
     terminal.send("hi\r")
     for _ in 0..<250 {
         if terminal.screen?.latest?.exitcode == 127 && terminal.screen?.atprompt == true { break }
@@ -163,6 +171,51 @@ func testToolNavigation(_ manager: WorkspaceManager, window: WorkspaceWindow, te
         guard !panels.isPresented(in: window), window.firstResponder === terminal else {
             throw WaveError("Command-W did not close the tool first.")
         }
+    }
+    if let receipt = ProcessInfo.processInfo.environment["GENIETERM_TEST_FIX_ACK"] {
+        let fm = FileManager.default
+        let hold = receipt + ".hold", done = receipt + ".done"
+        func awaitMarker(_ path: String) async throws {
+            for _ in 0..<500 {
+                if fm.fileExists(atPath:path) { return }
+                try await Task.sleep(nanoseconds:20_000_000)
+            }
+            throw WaveError("Timed out waiting for the delayed Fix response.")
+        }
+        // The model answers only after Back, Close, or reopening Command AI.
+        // Keep the old page alive to simulate a late keyboard action too.
+        for round in 0..<6 {
+            try fm.removeItem(atPath:receipt)
+            try Data().write(to:URL(fileURLWithPath:hold))
+            try await manager.perform("inspector", in:window)
+            let inspector = panels.surface(in:window)?.current
+            let ctx = ToolContext(client:manager.client, terminal:terminal,
+                                  block:window.active!.focusedPane!.object, open:{ _ in })
+            showCommandAI(ctx:ctx, mode:"fix", command:failed, captured:"zsh: command not found: hi")
+            try assertInline("Command AI")
+            try await awaitMarker(receipt)
+            let old = panels.surface(in:window)?.current
+            switch round % 3 {
+            case 0:
+                try escape()
+                guard panels.surface(in:window)?.current === inspector else { throw WaveError("Back lost Command Output.") }
+            case 1: manager.dispatch("close-block", in:window)
+            default: showCommandAI(ctx:ctx, mode:"compose")
+            }
+            let current = panels.surface(in:window)?.current
+            try fm.removeItem(atPath:hold)
+            try await awaitMarker(done)
+            try fm.removeItem(atPath:done)
+            old?.reviewContext?()
+            try await Task.sleep(nanoseconds:100_000_000)
+            guard old?.bodyView.window == nil, panels.surface(in:window)?.current === current,
+                  terminal.screen?.latest?.streamid == failed.streamid else {
+                throw WaveError("A late Fix response changed the workspace.")
+            }
+            panels.dismiss(in:window)
+            guard window.firstResponder === terminal else { throw WaveError("Cancelling Fix lost the shell.") }
+        }
+        print("Repeated Back, Close and replacement during delayed model replies passed.")
     }
     // Ignore an old async callback after replacement. Closing and reopening must
     // not retain a previous surface or its NSEvent monitor.

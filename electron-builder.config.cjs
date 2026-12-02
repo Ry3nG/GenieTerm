@@ -98,8 +98,8 @@ const config = {
         ],
         category: "public.app-category.developer-tools",
         ...(macHasDeveloperId ? {} : { identity: "-" }),
-        // Electron 38+ (Chromium) no longer runs on macOS 11 or earlier
-        minimumSystemVersion: "12.0.0",
+        // The Go 1.27 server and helpers require Ventura even if Electron supports older releases.
+        minimumSystemVersion: "13.0.0",
         mergeASARs: true,
         singleArchFiles: "**/dist/bin/wavesrv.*",
         entitlements: "build/entitlements.mac.plist",

@@ -15,6 +15,8 @@ Update payload integrity is covered by the update manifests (`latest-mac.yml`, `
 
 ## Before publishing
 
+From 1.8.0 the release also includes `GenieTerm-native-darwin-arm64-X.Y.Z.zip` for macOS 13+. It has a separate bundle ID, profile and update path. Keep it out of the Desktop updater manifests. On Apple silicon, run `task native:package` and check the native workflow for the candidate SHA. Include a `## Native on Mac` section with plain bullet points in the release notes for native in-window highlights. The app bundles the versioned notes and reads the introduction and these bullets after an upgrade.
+
 1. Prepare the fix and write `docs/releases/vX.Y.Z.md`:
    - Start with `# GenieTerm X.Y`, then one short paragraph that sums up the release. The in-app update prompt shows that paragraph, with a What's New link to the rest.
    - Follow with sections for what changed.
@@ -76,6 +78,7 @@ Check the published files themselves:
 - Confirm `latest-mac.yml`, both Linux manifests and Windows `latest.yml` on `releases/latest/download/` report the new version. Windows `beta.yml` and `alpha.yml` must point to the same stable installer.
 - Download the macOS zip and match its SHA-512 to `latest-mac.yml`. Run `node scripts/verify-installed-app.mjs --window-smoke --upgrade-smoke <path/to/GenieTerm.app>`.
 - Check the **Launch public Linux download** job. It downloads the published x64 AppImage, compares it with the verified build's SHA-256 and opens it under Xvfb in a fresh profile. If this job fails after publication, retry this job alone.
+- Download the native ZIP, compare its SHA-256 with the GitHub asset digest and run `bash native/verify-macos.sh <path-to-zip>` on Apple silicon. Native reads stable releases through the GitHub API and verifies the requested ZIP before manual installation.
 
 For a stable release, update the version and download links in `site/index.html` only after its assets are public. Match every link to an uploaded asset, deploy the Site workflow and verify the live website. A site-only sync can use a `[skip ci]` commit followed by `gh workflow run site.yml --ref main`, avoiding another full application CI run. Do not use this shortcut for application changes, or point stable downloads at a prerelease.
 

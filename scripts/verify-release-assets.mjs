@@ -54,6 +54,10 @@ export function getExpectedReleaseAssets({ productName, version, includeWindows 
     );
   }
   const optional = required.filter((name) => /\.(dmg|zip|exe|AppImage)$/.test(name)).map((name) => `${name}.blockmap`);
+  const [major, minor] = version.split(".").map(Number);
+  if (major > 1 || (major === 1 && minor >= 8)) {
+    required.push(`${productName}-native-darwin-arm64-${version}.zip`);
+  }
   return { channels, required, optional };
 }
 

@@ -338,6 +338,13 @@ struct NativeSettings: View {
             Text("A lower limit releases idle terminal views sooner. Shells keep running. Active work and tools can exceed this limit.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        card("Software updates") {
+            switchRow("Check for stable releases automatically", "autoupdate:enabled", false)
+            Text("You choose when to download and install updates.").font(.caption).foregroundStyle(.secondary)
+            Button("Check for Updates…") {
+                if let window = ctx.anchor?.window as? WorkspaceWindow { NativeUpdater.shared.show(in: window.host) }
+            }
+        }
     }
 
     @ViewBuilder private var terminal: some View {

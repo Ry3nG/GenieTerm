@@ -6,6 +6,14 @@ import AppKit
 struct WindowSmoke {
     @MainActor
     static func main() {
+        if CommandLine.arguments.dropFirst().first == "--published-update" {
+            Task {
+                do { try await testPublishedNativeUpdate(); exit(0) }
+                catch { fputs(error.localizedDescription + "\n", stderr); exit(1) }
+            }
+            RunLoop.main.run()
+            exit(1)
+        }
         if CommandLine.arguments.last == "--workspace" {
             let app = NSApplication.shared
             app.setActivationPolicy(.accessory)
@@ -30,6 +38,7 @@ struct WindowSmoke {
     @MainActor
     private static func run() throws {
         guard CommandLine.arguments.count == 2 else { throw fail("Expected path to the GenieTerm helper.") }
+        try testNativeUpdates()
         let profile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: profile) }

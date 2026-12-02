@@ -61,12 +61,22 @@ func testWaveImport(client: WaveClient) async throws {
     let before = try Data(contentsOf: dbPath)
     let settings = Data(#"{"term:fontsize":17}"#.utf8)
     try settings.write(to: source.configDirectory.appendingPathComponent("settings.json"))
+    let widgets = source.configDirectory.appendingPathComponent("widgets")
+    try fm.createDirectory(at: widgets, withIntermediateDirectories: true)
+    try Data(#"{"monitor":{"label":"Monitor","blockdef":{"meta":{"view":"host"}}}}"#.utf8)
+        .write(to: source.configDirectory.appendingPathComponent("widgets.json"))
+    try Data(#"{"editor":{"label":"Editor","blockdef":{"meta":{"view":"term","controller":"cmd","cmd":"vi"}}}}"#.utf8)
+        .write(to: widgets.appendingPathComponent("local.json"))
     try Data().write(to: source.configDirectory.appendingPathComponent("secrets.enc"))
     try Data("""
         {"version":1,"history":[{"id":"h","command":"pwd","status":"running","blockid":"\(id)",
          "tabid":"\(tab)","cwd":"/","shell":"zsh","connection":"local","startts":123,"donets":null,"commandblockid":1}]}
         """.utf8).write(to: source.dataDirectory.appendingPathComponent("command-library.json"))
     try await transfer()
+    do {
+        try await transfer()
+        throw WaveError("Import replaced an existing native profile.")
+    } catch let error as WaveError where error.message == "The native profile already exists." {}
     guard try Data(contentsOf: dbPath) == before else { throw WaveError("Import changed the source store.") }
     let imported = WaveClient(profile: target)
     try await imported.start()
@@ -75,6 +85,12 @@ func testWaveImport(client: WaveClient) async throws {
     let object = try await imported.service("object", "GetObject", [ref]) as! [String: Any]
     let meta = object["meta"] as! [String: Any]
     let file = try await imported.terminalFile(id, offset: 0)
+    let config = try await imported.rpc("getfullconfig", NSNull()) as? ToolData
+    let tools = WorkspaceWidget.list(config?["widgets"] as? ToolData ?? [:], workspaceID: "")
+    guard tools.contains(where: { $0.name == "Monitor" }),
+          tools.contains(where: { $0.name == "Editor" && $0.needsReview }) else {
+        throw WaveError("Import lost custom tools or their command review.")
+    }
     let history = try Data(contentsOf: imported.dataDirectory.appendingPathComponent("command-history.json"))
     guard copied["oid"] as? String != original["oid"] as? String,
           copied["windowids"] as? [String] == original["windowids"] as? [String],

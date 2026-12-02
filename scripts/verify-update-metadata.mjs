@@ -39,6 +39,12 @@ export function getMetadataFileName(channel, platform, arch = "x64") {
   return platform === "mac" ? `${channel}-mac.yml` : `${channel}.yml`;
 }
 
+// electron-updater compares os.release(), which is 22.0.0 on macOS 13.0.
+export function minimumDarwinVersion(version) {
+  const [major, minor] = version.split(".").map(Number);
+  return major > 1 || (major === 1 && minor >= 8) ? "22.0.0" : undefined;
+}
+
 function sha512Base64(filePath) {
   return createHash("sha512").update(readFileSync(filePath)).digest("base64");
 }
@@ -61,6 +67,9 @@ function verifyMetadataFile(dir, fileName, options, hashFile) {
   const metadata = YAML.parse(readFileSync(metadataPath, "utf8"));
   if (metadata?.version !== options.version) {
     fail(`${fileName} version expected ${options.version}, got ${metadata?.version}`);
+  }
+  if (options.minimumSystemVersion && metadata.minimumSystemVersion !== options.minimumSystemVersion) {
+    fail(`${fileName} must require Darwin ${options.minimumSystemVersion}`);
   }
   if (!Array.isArray(metadata.files) || metadata.files.length === 0) {
     fail(`${fileName} lists no update files`);
@@ -155,7 +164,17 @@ export function verifyUpdateMetadata({ dir, platform, version, productName, requ
   let referenceFiles = null;
   for (const channel of channels) {
     const fileName = getMetadataFileName(channel, platform);
-    const files = verifyMetadataFile(dir, fileName, { version, payloadExtension, requiredUrls }, hashFile);
+    const minimumSystemVersion = isMac ? minimumDarwinVersion(version) : undefined;
+    const files = verifyMetadataFile(
+      dir,
+      fileName,
+      { version, payloadExtension, requiredUrls, minimumSystemVersion },
+      hashFile
+    );
+    // The separate native Mac app has its own bundle identity and must never reach the desktop updater.
+    if (files.length !== requiredUrls.length || files.some((file) => !requiredUrls.includes(file.url))) {
+      fail(`${fileName} must contain only ${requiredUrls.join(", ")}`);
+    }
     const serialized = JSON.stringify([...files].sort((left, right) => left.url.localeCompare(right.url)));
     if (referenceFiles != null && serialized !== referenceFiles) {
       fail(`${fileName} lists different update files than ${getMetadataFileName(channels[0], platform)}`);

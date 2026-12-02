@@ -84,7 +84,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
             await previous?.value
             do { try await operation() }
             catch {
-                fputs("GenieTerm Preview: " + error.localizedDescription + "\n", stderr)
+                fputs("GenieTerm: " + error.localizedDescription + "\n", stderr)
                 if let current, !stopping { workspaceNotice("Workspace", error.localizedDescription, in: current) }
             }
         }
@@ -272,7 +272,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         guard let tab = window.active else { return }
         for pane in tab.panes.values { pane.updateTitle() }
         let pane = tab.focusedPane
-        window.title = pane?.terminal?.windowTitle ?? ("GenieTerm Preview — " + (pane?.title ?? "Workspace"))
+        window.title = pane?.terminal?.windowTitle ?? ("GenieTerm — " + (pane?.title ?? "Workspace"))
         let labels = window.tabIDs.map { id -> String in
             let name = names[id] ?? "Tab"
             let title = tabs[id]?.focusedPane?.title ?? "Terminal"
@@ -406,6 +406,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
 
     private func applySettings() {
         applyAppearance()
+        NativeUpdater.shared.configure()
         for window in windows.values {
             window.host.configure(Self.settings)
             window.host.configureWidgets(Self.widgets, workspaceID: window.workspaceID)
@@ -454,7 +455,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
     private var quittingLastWindow = false
     func canQuit(checkActivity: Bool) -> Bool {
         let key = quittingLastWindow ? "window:confirmclose" : "app:confirmquit"
-        if checkActivity && !confirmClosing(tabs.values.flatMap { $0.panes.values }, title: "Quit GenieTerm Preview?", key: key) {
+        if checkActivity && !confirmClosing(tabs.values.flatMap { $0.panes.values }, title: "Quit GenieTerm?", key: key) {
             return false
         }
         return canClose()

@@ -1,5 +1,5 @@
 // Copyright 2026, GenieTerm. Apache-2.0.
-// node native/tests/benchmark.mjs --native "/path/GenieTerm Preview.app" --electron /Applications/GenieTerm.app --tabs 1,10 --runs 3 --out results.json [--pixels /path/to/pixels]
+// node native/tests/benchmark.mjs --native "/path/GenieTerm Native.app" --electron /Applications/GenieTerm.app --tabs 1,10 --runs 3 --out results.json [--pixels /path/to/pixels]
 import { execFile, spawn } from "node:child_process";
 import { constants, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -149,7 +149,7 @@ async function measure(kind, tabs, run) {
       GENIETERM_SKIP_SINGLE_INSTANCE: "1" };
     for (const key of ["TMUX", "STY", "WAVETERM_JWT", "WAVETERM_BLOCKID", "WAVETERM_SWAPTOKEN", "GENIETERM_ORIGINAL_ZDOTDIR"]) delete env[key];
     const info = JSON.parse((await exec("plutil", ["-convert", "json", "-o", "-", join(report.app, "Contents/Info.plist")])).stdout);
-    report.version = info.CFBundleShortVersionString;
+    report.version = info.GenieTermVersion ?? info.CFBundleShortVersionString;
     report.build = info.CFBundleVersion;
     const exe = join(report.app, "Contents/MacOS", info.CFBundleExecutable);
     const cmdArgs = kind === "native" ? ["--tabs", String(tabs)] : ["--remote-debugging-port=0", "--user-data-dir=" + profile];

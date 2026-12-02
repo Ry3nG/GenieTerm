@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import YAML from "yaml";
+import { minimumDarwinVersion } from "./verify-update-metadata.mjs";
 
 const OutputDir = path.resolve(process.argv[2] || process.env.GENIETERM_BUILD_OUTPUT || "make");
 const MetadataPattern = /^(alpha|beta|latest)(-.+)?\.yml$/;
@@ -40,7 +41,8 @@ function normalizeFile(filePath) {
   const isMacMetadata = basename.endsWith("-mac.yml");
   const originalFiles = metadata.files;
   const normalizedFiles = dedupeFiles(originalFiles, isMacMetadata);
-  if (normalizedFiles.length === originalFiles.length) {
+  const minimum = isMacMetadata && minimumDarwinVersion(metadata.version);
+  if (normalizedFiles.length === originalFiles.length && (!minimum || metadata.minimumSystemVersion === minimum)) {
     return;
   }
 
@@ -48,6 +50,7 @@ function normalizeFile(filePath) {
     throw new Error(`${basename} has no update files after normalization`);
   }
   metadata.files = normalizedFiles;
+  if (minimum) metadata.minimumSystemVersion = minimum;
   if (isMacMetadata && typeof metadata.path === "string" && !metadata.path.endsWith(".zip")) {
     metadata.path = normalizedFiles[0].url;
     metadata.sha512 = normalizedFiles[0].sha512;

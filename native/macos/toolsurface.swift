@@ -23,6 +23,11 @@ final class ToolPanels {
 
     func show<Content: View>(_ title: String, size: NSSize = NSSize(width: 620, height: 460),
                              in anchor: NSView? = nil, _ content: (@escaping () -> Void) -> Content) {
+        show(ToolPage(title, size: size, anchor: anchor), content)
+    }
+
+    func show<Content: View>(_ page: ToolPage, _ content: (@escaping () -> Void) -> Content) {
+        let anchor = page.anchor, title = page.title
         // Never route an async action from a destroyed pane to the current window.
         guard anchor == nil || anchor?.window != nil,
               let owner = anchor?.window ?? NSApp.keyWindow ?? NSApp.mainWindow,
@@ -43,7 +48,6 @@ final class ToolPanels {
             search.selectText(nil)
             return
         }
-        let page = ToolPage(title, size: size, anchor: anchor)
         let hosted = NSHostingView(rootView: content { [weak stack, weak page] in
             guard let stack, let page, stack.current === page else { return }
             stack.finish()
@@ -64,9 +68,19 @@ final class ToolPage {
     var isDock: Bool { ["Command AI", "AI Context", "Command Output"].contains(title) }
     var reviewContext: (() -> Void)?
     var onReveal: (() -> Void)?
+    var onClose: (() -> Void)?
     var onEscape: (() -> Bool)?
     var onReflow: (() -> Void)?
     private var reflow: Task<Void, Never>?
+
+    // SwiftUI can deliver onDisappear after a replacement page is already live.
+    // Cancel work synchronously before releasing the old hosting view.
+    func detach() {
+        reflow?.cancel()
+        onClose?()
+        onClose = nil
+        content.removeFromSuperview()
+    }
 
     func gridChanged() {
         guard onReflow != nil else { return }
@@ -266,7 +280,7 @@ final class ToolSurface: NSView {
         _ = window?.makeFirstResponder(self)
         // Reopening a route cannot grow the stack or leave stale Close callbacks.
         if let prior = pages.firstIndex(where: { $0.title == page.title && $0.anchor === page.anchor }) {
-            while pages.count > prior { pages.removeLast().content.removeFromSuperview() }
+            while pages.count > prior { pages.removeLast().detach() }
         }
         current?.content.isHidden = true
         pages.append(page)
@@ -314,13 +328,14 @@ final class ToolSurface: NSView {
     func goBack() {
         guard pages.count > 1 else { finish(); return }
         _ = window?.makeFirstResponder(self)
-        pages.removeLast().content.removeFromSuperview()
+        pages.removeLast().detach()
         reveal()
     }
 
     func finish() {
         let owner = window
         _ = owner?.makeFirstResponder(nil)
+        while let page = pages.popLast() { page.detach() }
         removeFromSuperview()
         updateDock(nil)
         if let target = returnFocus, target.window === owner, !target.isHiddenOrHasHiddenAncestor {

@@ -14,7 +14,11 @@ case "$arch" in
     x86_64) suffix=x64; rust_arch=x86_64 ;;
     *) echo "Unsupported macOS architecture: $arch" >&2; exit 1 ;;
 esac
-version=$(node -p 'require("./package.json").version')
+version=$(node version.cjs)
+plist=native/macos/Info.plist
+executable=$(plutil -extract CFBundleExecutable raw "$plist")
+MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw "$plist")
+export MACOSX_DEPLOYMENT_TARGET
 name="genie-$version-darwin.$suffix"
 server=${GENIETERM_NATIVE_SERVER:-"dist/bin/wavesrv.$suffix"}
 [[ -n ${GENIETERM_NATIVE_SERVER:-} ]] || task native:server
@@ -25,20 +29,22 @@ if [[ ! -x "$helper" ]]; then
     exit 1
 fi
 cargo=${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}
-export MACOSX_DEPLOYMENT_TARGET=12.0
 target="$PWD/native/target"
 export CARGO_TARGET_DIR="$target"
 "$cargo" build --locked --release --manifest-path native/Cargo.toml
 
 stage=$(mktemp -d "$target/bundle.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-app="$stage/GenieTerm Preview.app"
+app="$stage/$executable.app"
 mkdir -p "$app/Contents/"{MacOS,Helpers,Resources}
 xcrun swiftc -O -whole-module-optimization -target "$arch-apple-macosx$MACOSX_DEPLOYMENT_TARGET" \
     -import-objc-header native/macos/native.h native/macos/*.swift \
     "$target/release/libgenieterm_native.a" -framework AppKit -framework CoreText \
-    -framework Security -Xlinker -dead_strip -o "$app/Contents/MacOS/GenieTerm Preview"
-cp native/macos/Info.plist "$app/Contents/Info.plist"
+    -framework Security -Xlinker -dead_strip -o "$app/Contents/MacOS/$executable"
+cp "$plist" "$app/Contents/Info.plist"
+plutil -insert CFBundleShortVersionString -string "${version%%-*}" "$app/Contents/Info.plist"
+plutil -insert GenieTermVersion -string "$version" "$app/Contents/Info.plist"
+cp "docs/releases/v$version.md" "$app/Contents/Resources/ReleaseNotes.md"
 cp build/icon.icns "$app/Contents/Resources/GenieTerm.icns"
 cp frontend/app/asset/genieterm-logo-{black,white}.png "$app/Contents/Resources/"
 cp LICENSE NOTICE ACKNOWLEDGEMENTS.md "$app/Contents/Resources/"
@@ -88,7 +94,7 @@ fi
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 
-destination="$target/GenieTerm Preview.app"
+destination="$target/$executable.app"
 if [[ -d "$destination" ]]; then
     mv "$destination" "$stage/previous.app"
 fi

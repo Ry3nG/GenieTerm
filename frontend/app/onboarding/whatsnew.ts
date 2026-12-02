@@ -10,6 +10,23 @@ type UpgradeRelease = { version: string; items: FeatureItem[] };
 
 export const UpgradeReleases: UpgradeRelease[] = [
     {
+        version: "v1.8.0",
+        items: [
+            {
+                icon: "fa-terminal",
+                title: "A native edition for Apple silicon Macs",
+                description:
+                    "On macOS 13 or later, you can install a low-memory Rust terminal with Fix, Explain and History inside the workspace. Your current GenieTerm app and profile stay in place.",
+            },
+            {
+                icon: "fa-laptop",
+                title: "Startup on earlier Macs",
+                description:
+                    "The workspace server now targets macOS 13 on Apple silicon and Intel. Earlier builds could require a newer macOS version to open your workspace.",
+            },
+        ],
+    },
+    {
         version: "v1.7.4",
         items: [
             {

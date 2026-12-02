@@ -319,7 +319,7 @@ final class WorkspaceWindow: NSWindow {
         host = WorkspaceHost(frame: area)
         super.init(contentRect: area, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                    backing: .buffered, defer: false)
-        title = "GenieTerm Preview"
+        title = "GenieTerm"
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
         backgroundColor = Chrome.canvas
@@ -408,6 +408,7 @@ final class WorkspaceHost: NSView {
     private let allTabs = ChromeButton("chevron.down", "All Tabs")
     private let add = ChromeButton("plus", "New Tab (⌘T)")
     private let tools = ChromeButton("ellipsis", "Tools")
+    private let update = ChromeButton("arrow.down.circle.fill", "GenieTerm update available")
     private var shortcuts: [ChromeButton] = []
     private var shown: NSView?
     private var selected = ""
@@ -461,6 +462,9 @@ final class WorkspaceHost: NSView {
         addSubview(tabs)
         add.invoke = { [weak self] in self?.action?("new-tab", "") }
         tools.invoke = { [weak self] in self?.showTools() }
+        update.invoke = { [weak self] in
+            if let self { NativeUpdater.shared.show(in: self) }
+        }
         allTabs.invoke = { [weak self] in self?.showTabs() }
         allTabs.symbolSize = 10
         workspaces.invoke = { [weak self] in self?.showWorkspaces() }
@@ -473,7 +477,7 @@ final class WorkspaceHost: NSView {
             button.invoke = { [weak self] in self?.action?(command, "") }
             shortcuts.append(button)
         }
-        for button in [workspaces, add, allTabs, tools] + shortcuts { addSubview(button) }
+        for button in [workspaces, add, allTabs, tools, update] + shortcuts { addSubview(button) }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -502,9 +506,12 @@ final class WorkspaceHost: NSView {
         // layout keep at least one full tab and its overflow controls visible.
         let reserved: CGFloat = sidebar ? 76 : (bounds.width < 580 ? 190 : 275)
         let spare = bounds.width - left - pickerWidth - 6 - 8 - 32 - reserved
-        let count = min(shortcuts.count, max(0, Int(spare / 32)))
+        let count = max(0, Int(spare / 32))
         var right = bounds.width - 8
-        for (i, button) in ([tools] + shortcuts).enumerated() {
+        update.isHidden = NativeUpdater.shared.available == nil
+        var actions = [tools] + shortcuts
+        if !update.isHidden { actions.insert(update, at: max(1, min(count, actions.count))) }
+        for (i, button) in actions.enumerated() {
             button.isHidden = i > count
             if button.isHidden { continue }
             right -= 32

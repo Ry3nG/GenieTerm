@@ -44,9 +44,15 @@ No account or telemetry. [How Command AI works](./docs/architecture/command-ai.m
 
 [**Latest stable release →**](https://github.com/Ry3nG/GenieTerm/releases/latest)
 
+**Apple silicon Macs** can also use [GenieTerm Native](./docs/architecture/native-terminal.md) on macOS 13 or later. The Rust terminal and Mac workspace use less memory for shells and load web views on demand. Download the native ZIP, unzip it and move the app to Applications. It checks for updates and verifies the download. You replace the app yourself.
+
+Quit Desktop before the first native launch to copy your workspaces, settings and history. Desktop keeps its original profile. Shells start fresh and saved credentials need to be entered again. Preview users can quit Preview and open the new app with their existing native profile.
+
+The cross-platform Desktop edition ships in these formats.
+
 | Platform              | Install                                                                       | Updates                                                 |
 | --------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------- |
-| **macOS 12+**         | Apple silicon or Intel DMG. Drag GenieTerm into Applications.                 | In the app                                              |
+| **macOS 13+**         | Apple silicon or Intel DMG. Drag GenieTerm into Applications.                 | In the app                                              |
 | **Linux x64 / arm64** | Debian / Ubuntu: `.deb`. Other distributions: AppImage. Requires glibc 2.28+. | AppImage: in the app. `.deb`: download the new package. |
 | **Windows x64**       | Per-user `.exe` installer or unpacked `.zip` from the stable release.         | Installer: in the app. ZIP: replace the app files.      |
 
