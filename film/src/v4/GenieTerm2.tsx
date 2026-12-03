@@ -145,7 +145,7 @@ const TitleScene: React.FC = () => {
                                 transform: `translateY(${(1 - subIn) * 14}px)`,
                             }}
                         >
-                            A Mac terminal for SSH
+                            Your terminal, across machines.
                         </div>
                         <div
                             style={{
@@ -317,7 +317,7 @@ export const GenieTerm2: React.FC<{ audio?: string }> = ({ audio }) => {
             </Sequence>
             <Sequence from={1530} durationInFrames={390} name="EndCard">
                 <Studio light={0.6}>
-                    <EndCard start={0} title="GenieTerm 2" tagline="A Mac terminal for SSH" subtitle="Apple silicon · macOS 13+ · Apache-2.0" />
+                    <EndCard start={0} title="GenieTerm 2" tagline="Your terminal, across machines." subtitle="Apple silicon · macOS 13+ · Apache-2.0" />
                 </Studio>
             </Sequence>
             <Grain opacity={f > 1520 ? 0.02 : 0.03} />
