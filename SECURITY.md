@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes go into the latest stable release, which GenieTerm installs for you through its updater.
+Security fixes go into the latest stable release, available through **Check for Updates…** in the GenieTerm menu.
 
 ## Reporting a vulnerability
 

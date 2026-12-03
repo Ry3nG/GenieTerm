@@ -3,23 +3,33 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-fail() { echo "Native package verification failed: $*" >&2; exit 1; }
+fail() { echo "macOS package verification failed: $*" >&2; exit 1; }
 version=$(node version.cjs)
 archive=${1:?Provide the release ZIP}
-[[ $(basename "$archive") == "GenieTerm-native-darwin-arm64-$version.zip" ]] || fail "release filename"
+dmg=${2:-}
+[[ $(basename "$archive") == "GenieTerm-darwin-arm64-$version.zip" ]] || fail "release ZIP filename"
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
+mountpoint=""
+cleanup() {
+    if [[ -n "$mountpoint" && -d "$mountpoint" ]]; then
+        hdiutil detach "$mountpoint" -quiet 2>/dev/null || true
+    fi
+    rm -rf "$stage"
+}
+trap cleanup EXIT
+
 ditto -x -k "$archive" "$stage"
-name="GenieTerm Native"
+name="GenieTerm"
 app="$stage/$name.app"
 contents="$app/Contents"
 codesign --verify --deep --strict "$app"
+
 check() {
     local value
     value=$(plutil -extract "$1" raw "$contents/Info.plist")
     [[ $value == "$2" ]] || fail "$1 expected $2, found $value"
 }
-check CFBundleIdentifier dev.ry3ng.genieterm.native
+check CFBundleIdentifier dev.ry3ng.genieterm
 check CFBundleName "$name"
 check CFBundleDisplayName "$name"
 check CFBundleExecutable "$name"
@@ -27,6 +37,7 @@ check CFBundleShortVersionString "${version%%-*}"
 check GenieTermVersion "$version"
 check CFBundleVersion "$(plutil -extract CFBundleVersion raw native/macos/Info.plist)"
 check LSMinimumSystemVersion 13.0
+diff -r schema "$contents/Resources/schema"
 cmp "docs/releases/v$version.md" "$contents/Resources/ReleaseNotes.md"
 
 # A server built against the host SDK can require a newer OS than the app itself.
@@ -54,7 +65,19 @@ for target in darwin.arm64 darwin.x64 linux.arm64 linux.x64 linux.mips linux.mip
     check_go "$bin/$payload" "${target%%.*}" "${arch/x64/amd64}"
 done
 
+if [[ -n "$dmg" ]]; then
+    [[ $(basename "$dmg") == "GenieTerm-darwin-arm64-$version.dmg" ]] || fail "release DMG filename"
+    mountpoint="$stage/mnt"
+    mkdir -p "$mountpoint"
+    hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mountpoint" -quiet
+    [[ -d "$mountpoint/$name.app" ]] || fail "DMG missing $name.app"
+    [[ $(readlink "$mountpoint/Applications") == "/Applications" ]] || fail "DMG missing /Applications symlink"
+    codesign --verify --deep --strict "$mountpoint/$name.app"
+    hdiutil detach "$mountpoint" -quiet
+    mountpoint=""
+fi
+
 unset GENIETERM_NATIVE_SERVER GENIETERM_NATIVE_HELPER GENIETERM_NATIVE_APP_PATH
 node native/tests/benchmark.mjs --native "$app" --tabs 1 --runs 1 --keep-position --out "$stage/smoke.json"
-echo "Verified native $version signature, bundled helpers and shell output from the extracted ZIP."
-shasum -a 256 "$archive"
+echo "Verified GenieTerm $version signature, bundled helpers, DMG and shell output."
+shasum -a 256 "$archive" ${dmg:+"$dmg"}

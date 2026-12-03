@@ -4,7 +4,7 @@ import AppKit
 import Darwin
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var manager: WorkspaceManager?
     private var launch: Task<Void, Never>?
     private var scratch: URL?
@@ -93,10 +93,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !quitting else { return .terminateLater }
         let checkActivity = !signalQuit
         signalQuit = false
-        guard manager?.canQuit(checkActivity: checkActivity) != false else { return .terminateCancel }
+        guard manager?.confirmQuitActivity(checkActivity: checkActivity) != false else { return .terminateCancel }
         quitting = true
-        launch?.cancel()
         Task {
+            let review = CloseReview()
+            defer { review.finish() }
+            if await manager?.canClose(review) == false {
+                quitting = false
+                sender.reply(toApplicationShouldTerminate: false)
+                return
+            }
+            launch?.cancel()
             await launch?.value
             await manager?.stop()
             sender.reply(toApplicationShouldTerminate: true)
@@ -108,6 +115,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NativeHistory.shared.flush()
         manager?.client.stop()
         if let scratch { try? FileManager.default.removeItem(at: scratch) }
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.representedObject as? String == "completion" {
+            // Only intercept Ctrl+Space when at a shell prompt with command composer enabled
+            // so Emacs, tmux, Neovim, and running TUIs receive Ctrl+Space directly.
+            guard let terminal = NSApp.keyWindow?.firstResponder as? TerminalView,
+                  let screen = terminal.screen,
+                  screen.atprompt, !screen.altscreen, screen.exit == nil,
+                  terminal.suggestions?.enabled == true else { return false }
+        }
+        return true
     }
 
     @objc private func invoke(_ item: NSMenuItem) {
@@ -202,6 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         command(terminal, "Complete Command", "completion", " ", .control)
         command(terminal, "Command History…", "history")
         command(terminal, "Inspect Output…", "inspector")
+        command(terminal, "Clear Terminal", "clear-terminal", "k")
         terminal.addItem(.separator())
         command(terminal, "Previous Command", "previous-command", String(UnicodeScalar(NSUpArrowFunctionKey)!), [.command, .shift])
         command(terminal, "Next Command", "next-command", String(UnicodeScalar(NSDownArrowFunctionKey)!), [.command, .shift])

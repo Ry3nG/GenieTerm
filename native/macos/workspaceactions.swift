@@ -4,6 +4,10 @@ import AppKit
 
 extension WorkspaceManager {
     func dispatch(_ command: String, value: String = "", in target: WorkspaceWindow? = nil) {
+        if command == "new-window", (target ?? current) == nil {
+            enqueue { try await self.newWindow(workspaceID: value) }
+            return
+        }
         guard let window = target ?? current else { return }
         if command == "close-block", value.isEmpty, ToolPanels.shared.dismiss(in: window) { return }
         if command == "focus-pane", let tab = window.active {
@@ -37,13 +41,15 @@ extension WorkspaceManager {
             let index = command == "tab-number" ? (Int(value) ?? 0) - 1 : (current + offset + count) % count
             if window.tabIDs.indices.contains(index) { try await activate(window.tabIDs[index], in: window) }
         case "rename-tab":
-            editName("Rename Tab", name: tabName(tab), in: window) { name in
-                if window.active === tab { try await self.renameTab(name, in: window) }
+            let targetID = value.isEmpty ? tab.id : value
+            let initialName = tabs[targetID].map(tabName) ?? tabTitle(targetID)
+            editName("Rename Tab", name: initialName, in: window) { name in
+                try await self.renameTab(name, id: targetID, in: window)
             }
         case "tab-earlier", "tab-later":
             try await moveTab(in: window, by: command == "tab-earlier" ? -1 : 1)
         case "close-tab":
-            if value.isEmpty || value == tab.id { try await closeTab(in: window) }
+            try await closeTab(id: value.isEmpty ? nil : value, in: window)
         case "close-block":
             guard value.isEmpty || value == pane.id else { return }
             if let app = pane.inlineApp {
@@ -51,10 +57,12 @@ extension WorkspaceManager {
                 return
             }
             if tab.panes.count == 1 { try await closeTab(in: window); return }
+            let review = CloseReview()
+            defer { review.finish() }
             guard confirmClosing([pane], title: "Close this block?", key: "window:confirmclose"),
-                  pane.lifecycle?.canClose() != false else { return }
+                  await pane.lifecycle?.canClose(review) != false else { return }
             _ = try await client.service("object", "DeleteBlock", [pane.id])
-            try await activate(tab.id, in: window, persist: false)
+            try await activate(tab.id, in: window, persist: false, approvedRemoval: pane.id)
         case "zoom":
             guard tab.panes.count > 1 else { return }
             tab.layout.zoomedID = tab.layout.zoomedID == nil ? tab.layout.focusedID : nil
@@ -94,6 +102,7 @@ extension WorkspaceManager {
         case "previous-command": pane.terminal?.previousCommand(nil)
         case "next-command": pane.terminal?.nextCommand(nil)
         case "live-output": pane.terminal?.jump(to: 0)
+        case "clear-terminal": pane.terminal?.clearTerminal()
         case "search" where pane.terminal == nil:
             let item = NSMenuItem()
             item.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
@@ -121,8 +130,8 @@ extension WorkspaceManager {
     private func editName(_ title: String, name: String, button: String = "Rename", in window: WorkspaceWindow,
                           save: @escaping (String) async throws -> Void) {
         let workspaceID = window.workspaceID
-        ToolPanels.shared.show(title, size: NSSize(width: 440, height: 170), in: window.host) { close in
-            WorkspaceNameField(name: name, button: button) { newName in
+        ToolPanels.shared.show(title, size: NSSize(width: 420, height: 180), fitContent: true, in: window.host) { close in
+            WorkspaceNameField(name: name, button: button, cancel: close) { newName in
                 close()
                 self.enqueue {
                     guard self.windows[window.id] === window, window.workspaceID == workspaceID else { return }
@@ -150,11 +159,13 @@ extension WorkspaceManager {
             }
         case "delete-workspace":
             let alert = NSAlert()
+            alert.alertStyle = .critical
             alert.messageText = "Delete “" + name + "” and all its tabs?"
             alert.informativeText = "This closes all terminals in this workspace and removes its saved layout."
+            let deleteButton = alert.addButton(withTitle: "Delete Workspace")
+            if #available(macOS 11, *) { deleteButton.hasDestructiveAction = true }
             alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Delete Workspace")
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
             try await deleteWorkspace(in: window)
         default: break
         }
@@ -169,7 +180,9 @@ extension WorkspaceManager {
 
     func deleteWorkspace(in window: WorkspaceWindow) async throws {
         let id = window.workspaceID
-        guard canClose(workspace: id) else { return }
+        let review = CloseReview()
+        defer { review.finish() }
+        guard await canClose(review, workspace: id) else { return }
         if let replacement = workspaces.first(where: { self.window(for: $0.0) == nil }) {
             try await switchWorkspace(replacement.0, in: window)
         } else {
@@ -180,12 +193,17 @@ extension WorkspaceManager {
         try await refreshWorkspaces()
     }
 
-    func renameTab(_ name: String, in window: WorkspaceWindow) async throws {
-        guard let tab = window.active else { return }
-        var record = try await object("tab:" + tab.id)
+    func renameTab(_ name: String, id targetID: String? = nil, in window: WorkspaceWindow) async throws {
+        guard let id = targetID ?? window.active?.id else { return }
+        var record = try await object("tab:" + id)
         record["name"] = name
         _ = try await client.service("object", "UpdateObject", [record, true])
-        try await activate(tab.id, in: window, persist: false)
+        if window.active?.id == id {
+            try await activate(id, in: window, persist: false)
+        } else {
+            rememberTabName(id, name: name)
+            updateTitles(window)
+        }
     }
 
     func moveTab(in window: WorkspaceWindow, by step: Int) async throws {
@@ -213,20 +231,34 @@ extension WorkspaceManager {
         try await saveLayout(tab)
     }
 
-    func closeTab(in window: WorkspaceWindow) async throws {
-        guard let tab = window.active else { return }
+    func closeTab(id targetID: String? = nil, in window: WorkspaceWindow) async throws {
+        guard let id = targetID ?? window.active?.id, window.tabIDs.contains(id) else { return }
+        let isActive = window.active?.id == id
         let always = Self.settings["tab:confirmclose"] as? Bool == true
-        guard confirmClosing(Array(tab.panes.values), title: "Close this tab?",
-                             key: always ? "tab:confirmclose" : "window:confirmclose", always: always),
-              tab.canClose() else { return }
-        let response = try await client.service("workspace", "CloseTab", [window.workspaceID, tab.id, true]) as? [String: Any]
-        discard(tab)
-        window.tabIDs.removeAll { $0 == tab.id }
-        if let next = response?["newactivetabid"] as? String {
+        let review = CloseReview()
+        defer { review.finish() }
+        if let loaded = tabs[id] {
+            guard confirmClosing(Array(loaded.panes.values), title: "Close this tab?",
+                                 key: always ? "tab:confirmclose" : "window:confirmclose", always: always),
+                  await loaded.canClose(review) else { return }
+        } else if always {
+            guard confirmClosing([], title: "Close this tab?", key: "tab:confirmclose", always: true) else { return }
+        }
+        let response = try await client.service("workspace", "CloseTab", [window.workspaceID, id, true]) as? [String: Any]
+        if let loaded = tabs[id] { discard(loaded) }
+        window.tabIDs.removeAll { $0 == id }
+        if !isActive {
+            updateTitles(window)
+            return
+        }
+        if let next = response?["newactivetabid"] as? String, !next.isEmpty {
             try await activate(next, in: window, persist: false)
         } else {
             remove(window)
             try await refreshWorkspaces()
+            if !hasOpenWindows {
+                NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+            }
         }
     }
 
@@ -273,6 +305,9 @@ extension WorkspaceManager {
                     if action == "attach-job", let job = meta["jobid"] as? String {
                         try await self.addBlock(["view": "term", "controller": "shell", "term:durable": true,
                             "connection": meta["connection"] ?? ""], in: window, job: job)
+                    } else if action == "change-connection", let pane = tab.panes[blockID] {
+                        try await self.changeConnection(meta["value"] as? String ?? "", durable: meta["durable"] as? Bool,
+                                                        pane: pane, tab: tab, window: window)
                     } else { try await self.perform(action, value: meta["value"] as? String ?? "", in: window) }
                 } else { try await self.addBlock(meta, in: window) }
             }

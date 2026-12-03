@@ -3,16 +3,34 @@
 import AppKit
 import SwiftUI
 
+// Keep approved editors frozen until every pane agrees and the close operation finishes.
+@MainActor
+final class CloseReview {
+    private var editors: [NativeFilesView] = []
+
+    func hold(_ editor: NativeFilesView) -> Bool {
+        guard !editor.reviewingClose else { return false }
+        editor.reviewingClose = true
+        editors.append(editor)
+        return true
+    }
+
+    func finish() {
+        for editor in editors { editor.endCloseReview() }
+        editors.removeAll()
+    }
+}
+
 @MainActor
 protocol NativeBlockLifecycle: AnyObject {
-    func canClose() -> Bool
+    func canClose(_ review: CloseReview) async -> Bool
     func dispose()
     func focus()
     func updateBlock(_ block: [String: Any])
 }
 
 extension NativeBlockLifecycle {
-    func canClose() -> Bool { true }
+    func canClose(_ review: CloseReview) async -> Bool { true }
     func dispose() {}
     func focus() {}
     func updateBlock(_ block: [String: Any]) {}
@@ -75,14 +93,22 @@ final class BlockPane: NSView {
         if !remote.isEmpty { return remote }
         return ["host", "sysinfo", "processviewer"].contains(kind) ? "Local" : ""
     }
-    var bordered = false { didSet { needsLayout = true; needsDisplay = true } }
-    var focused = false { didSet { if oldValue != focused { needsDisplay = true; grip.needsDisplay = true } } }
+    var bordered = false { didSet { needsLayout = true; updateChrome() } }
+    var focused = false { didSet { if oldValue != focused { updateChrome() } } }
     private let grip = PaneGrip()
     private let split = ChromeButton("rectangle.split.2x1", "Split Right (⌘D)")
     private let zoom = ChromeButton("arrow.up.left.and.arrow.down.right", "Zoom Block (⌘M)")
     private let more = ChromeButton("ellipsis", "Block Actions")
     private let close = ChromeButton("xmark", "Close Block (⌘W)")
-    private var dropEdge: String? { didSet { if oldValue != dropEdge { needsDisplay = true } } }
+    private let dropOverlay = PaneDropOverlay()
+    private var dropEdge: String? {
+        didSet {
+            if oldValue != dropEdge {
+                dropOverlay.edge = dropEdge
+                updateChrome()
+            }
+        }
+    }
     var move: ((String, String) -> Void)?
     private var header: CGFloat { min(32, max(0, bounds.height - 30)) }
 
@@ -92,8 +118,8 @@ final class BlockPane: NSView {
         self.body = body
         super.init(frame: body.frame)
         wantsLayer = true
-        canDrawSubviewsIntoLayer = true
         layer?.cornerRadius = 9
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         addSubview(body)
         addSubview(grip)
@@ -101,13 +127,35 @@ final class BlockPane: NSView {
             addSubview(button)
             button.symbolSize = button === close ? 10 : 11
         }
+        addSubview(dropOverlay)
         split.invoke = { [weak self] in self?.run("split-right") }
         zoom.invoke = { [weak self] in self?.run("zoom") }
         close.invoke = { [weak self] in self?.run("close-block") }
         more.invoke = { [weak self] in self?.showActions() }
         registerForDraggedTypes([PaneGrip.type])
+        updateChrome()
     }
     required init?(coder: NSCoder) { nil }
+
+    func updateChrome() {
+        let key = window?.isKeyWindow ?? true
+        let active = ((focused && bordered && key) || dropEdge == "center")
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.borderWidth = active ? 1.5 : 1
+            if dropEdge != nil {
+                layer?.borderColor = Chrome.accent.cgColor
+            } else {
+                layer?.borderColor = (active ? Chrome.accent.withAlphaComponent(0.85) : Chrome.line.withAlphaComponent(0.8)).cgColor
+            }
+        }
+        needsDisplay = true
+        grip.needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateChrome()
+    }
 
     private func run(_ action: String) {
         guard let host = (window as? WorkspaceWindow)?.host else { return }
@@ -127,6 +175,7 @@ final class BlockPane: NSView {
             rows += [.files, .host, .ssh, .history,
                      .init(group: "Terminal", title: "Reconnect", symbol: "arrow.clockwise", command: "reconnect"),
                      .init(group: "Terminal", title: "Find in Terminal", symbol: "magnifyingglass", command: "search", shortcut: "⌘F"),
+                     .init(group: "Terminal", title: "Clear Terminal", symbol: "trash", command: "clear-terminal", shortcut: "⌘K"),
                      .init(group: "Terminal", title: "Multi-input", symbol: "keyboard", command: "multi-input", current: tab.multiInput)]
         }
         rows.append(.init(group: "Block", title: "Close Block", symbol: "xmark", command: "close-block", shortcut: "⌘W"))
@@ -141,41 +190,38 @@ final class BlockPane: NSView {
         zoom.symbol = expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
         zoom.describe(expanded ? "Restore Layout (⌘M)" : "Zoom Block (⌘M)")
         var x = bounds.width - 5
-        for (button, visible) in [(close, bounds.width >= 155), (zoom, (bordered || expanded) && bounds.width >= 210),
-                                  (more, bounds.width >= 60), (split, bounds.width >= 380)] {
+        for (button, visible) in [(close, bounds.width >= 155), (more, bounds.width >= 60),
+                                  (zoom, (bordered || expanded) && bounds.width >= 210), (split, bounds.width >= 380)] {
             button.isHidden = !visible || header < 24
             if button.isHidden { continue }
             x -= 25
-            button.frame = NSRect(x: x, y: bounds.height - header / 2 - 12, width: 24, height: 24)
+            button.frame = NSRect(x: x, y: floor(bounds.height - header / 2 - 12), width: 24, height: 24)
         }
         grip.isHidden = header < 24
         grip.frame = NSRect(x: 1, y: bounds.height - header, width: max(0, x - 6), height: header)
         updateTitle()
         layoutContent(NSRect(x: 1, y: 1, width: max(0, bounds.width - 2), height: max(0, bounds.height - header - 2)))
+        dropOverlay.frame = bounds
+        if dropOverlay.superview === self, subviews.last !== dropOverlay {
+            addSubview(dropOverlay, positioned: .above, relativeTo: nil)
+        }
     }
     func updateTitle() {
         let label = title + (context.isEmpty ? "" : " · " + context)
-        grip.toolTip = label + "\nDrag to move or swap this block"
+        grip.toolTip = bordered ? label + "\nDrag to move or swap this block" : label
         grip.setAccessibilityLabel(label)
         grip.needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
         Chrome.panel.setFill()
-        dirtyRect.fill()
-        let active = (focused && bordered) || dropEdge == "center"
-        layer?.borderWidth = 1
-        layer?.borderColor = (active ? Chrome.accent : Chrome.line).cgColor
-        Chrome.raised.setFill()
+        bounds.intersection(dirtyRect).fill()
+        let key = window?.isKeyWindow ?? true
+        let active = focused && bordered && key
+        (active || !bordered ? Chrome.raised : Chrome.panel).setFill()
         NSRect(x: 0, y: bounds.height - header, width: bounds.width, height: header).fill()
-        Chrome.line.withAlphaComponent(0.65).setFill()
+        Chrome.subtleLine.setFill()
         NSRect(x: 0, y: bounds.height - header - 1, width: bounds.width, height: 1).fill()
-        if let edge = dropEdge, edge != "center" {
-            let edges: [String: CGRectEdge] = ["left": .minXEdge, "right": .maxXEdge, "up": .maxYEdge, "down": .minYEdge]
-            Chrome.accent.setFill()
-            bounds.divided(atDistance: 3, from: edges[edge] ?? .minXEdge).slice.fill()
-            layer?.borderColor = Chrome.accent.cgColor
-        }
     }
     override var acceptsFirstResponder: Bool { true }
     func focus() {
@@ -205,20 +251,48 @@ final class BlockPane: NSView {
     }
 }
 
+private final class PaneDropOverlay: NSView {
+    var edge: String? { didSet { isHidden = edge == nil; needsDisplay = true } }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isHidden = true
+    }
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let edge else { return }
+        if edge == "center" {
+            Chrome.accent.withAlphaComponent(0.12).setFill()
+            bounds.fill()
+            return
+        }
+        let edges: [String: CGRectEdge] = ["left": .minXEdge, "right": .maxXEdge, "up": .maxYEdge, "down": .minYEdge]
+        let rectEdge = edges[edge] ?? .minXEdge
+        let half = bounds.divided(atDistance: (edge == "left" || edge == "right") ? bounds.width * 0.45 : bounds.height * 0.45, from: rectEdge).slice
+        Chrome.accent.withAlphaComponent(0.14).setFill()
+        half.fill()
+        Chrome.accent.setFill()
+        bounds.divided(atDistance: 3, from: rectEdge).slice.fill()
+    }
+}
+
 private final class PaneGrip: NSView, NSDraggingSource {
     static let type = NSPasteboard.PasteboardType("dev.ry3ng.genieterm.pane")
+    private var dragOrigin: NSPoint?
     override var mouseDownCanMoveWindow: Bool { false }
     override func draw(_ dirtyRect: NSRect) {
         guard let pane = superview as? BlockPane else { return }
+        let key = window?.isKeyWindow ?? true
         let multi = pane.terminal?.inputPeers != nil
-        let tint = multi ? NSColor.systemOrange : (pane.focused ? Chrome.accent : Chrome.secondary)
+        let tint = multi ? NSColor.systemOrange : ((pane.focused && key) ? Chrome.accent : Chrome.secondary)
         let y = bounds.midY
         Chrome.symbol(multi ? "dot.radiowaves.left.and.right" : pane.symbol, tint, x: 18, y: y)
         let context = pane.context
         let title = multi ? "Multi-input · " + pane.title : pane.title
         let available = bounds.width - 32
-        let extra = context.isEmpty || available < 124 ? 0 : min(100, available * 0.38)
-        let width = Chrome.label(title, multi ? tint : Chrome.text, x: 32, y: y,
+        let extra = context.isEmpty || available < 160 ? 0 : min(110, available * 0.38)
+        let titleColor = multi ? tint : ((pane.focused && key) || !pane.bordered ? Chrome.text : Chrome.secondary)
+        let width = Chrome.label(title, titleColor, x: 32, y: y,
                                  width: available - extra, weight: .semibold)
         if extra > 0 {
             let icon = blockConnection(pane.object).isEmpty ? (pane.terminal == nil ? "desktopcomputer" : "folder") : "arrow.left.arrow.right"
@@ -227,15 +301,36 @@ private final class PaneGrip: NSView, NSDraggingSource {
                          size: 11.5, weight: .regular, truncation: .byTruncatingMiddle)
         }
     }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
-    override func mouseDown(with event: NSEvent) { (superview as? BlockPane)?.focus() }
+    override func resetCursorRects() {
+        if (superview as? BlockPane)?.bordered == true { addCursorRect(bounds, cursor: .openHand) }
+    }
+    override func mouseDown(with event: NSEvent) {
+        dragOrigin = convert(event.locationInWindow, from: nil)
+        (superview as? BlockPane)?.focus()
+    }
+    override func mouseUp(with event: NSEvent) { dragOrigin = nil }
     override func mouseDragged(with event: NSEvent) {
-        guard let image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil) else { return }
+        guard let pane = superview as? BlockPane, pane.bordered, let origin = dragOrigin else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        guard hypot(point.x - origin.x, point.y - origin.y) >= 4 else { return }
+        dragOrigin = nil
+        let size = NSSize(width: 144, height: 28)
+        let preview = NSImage(size: size, flipped: false) { rect in
+            self.effectiveAppearance.performAsCurrentDrawingAppearance {
+                let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
+                Chrome.raised.withAlphaComponent(0.95).setFill()
+                path.fill()
+                Chrome.accent.setStroke()
+                path.stroke()
+                Chrome.symbol(pane.symbol, Chrome.accent, x: 16, y: rect.midY, size: 11)
+                Chrome.label(pane.title, Chrome.text, x: 28, y: rect.midY, width: rect.width - 36, size: 11.5, weight: .semibold)
+            }
+            return true
+        }
         let data = NSPasteboardItem()
         data.setString("pane", forType: Self.type)
         let item = NSDraggingItem(pasteboardWriter: data)
-        let point = convert(event.locationInWindow, from: nil)
-        item.setDraggingFrame(NSRect(x: point.x - 16, y: point.y - 12, width: 32, height: 24), contents: image)
+        item.setDraggingFrame(NSRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height), contents: preview)
         beginDraggingSession(with: [item], event: event, source: self)
     }
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
@@ -279,7 +374,12 @@ final class WorkspaceTab {
         view = layout.visibleRoot.map(makeView)
     }
 
-    func canClose() -> Bool { panes.values.allSatisfy { $0.lifecycle?.canClose() != false } }
+    func canClose(_ review: CloseReview) async -> Bool {
+        for pane in Array(panes.values) {
+            if await pane.lifecycle?.canClose(review) == false { return false }
+        }
+        return true
+    }
 
     func setMultiInput(_ enabled: Bool) {
         let terminals = panes.values.filter { $0.terminal != nil }
@@ -371,22 +471,31 @@ final class WorkspaceWindow: NSWindow {
         super.sendEvent(event)
     }
 
+    func refreshKeyChrome() {
+        active?.panes.values.forEach { $0.updateChrome() }
+        host.refreshKeyChrome()
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.control, .command, .shift, .option])
-        if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "i",
+        let char = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if flags == [.command, .shift], char == "i",
            let review = ToolPanels.shared.surface(in: self)?.current?.reviewContext {
             review()
             return true
         }
         if flags == [.control, .shift], !ToolPanels.shared.isPresented(in: self) {
-            let actions: [UInt16: String] = [4: "focus-left", 38: "focus-down", 40: "focus-up", 37: "focus-right", 34: "multi-input"]
-            if let action = actions[event.keyCode] { host.action?(action, ""); return true }
+            let actions: [String: String] = ["h": "focus-left", "j": "focus-down", "k": "focus-up", "l": "focus-right", "i": "multi-input"]
+            if let action = actions[char] { host.action?(action, ""); return true }
             let digits: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
             if let index = digits.firstIndex(of: event.keyCode) { host.action?("pane-number", String(index)); return true }
         }
-        if flags == .command, firstResponder is TerminalView {
-            if event.keyCode == 33 { host.action?("previous-tab", ""); return true }
-            if event.keyCode == 30 { host.action?("next-tab", ""); return true }
+        if flags == .command, !ToolPanels.shared.isPresented(in: self) {
+            let isTextInput = (firstResponder as? NSTextView)?.isEditable == true
+            if !isTextInput && !(firstResponder is NativeFilesView) && !(firstResponder is NativeWebView) {
+                if char == "[" { host.action?("previous-tab", ""); return true }
+                if char == "]" { host.action?("next-tab", ""); return true }
+            }
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -414,11 +523,11 @@ final class WorkspaceHost: NSView {
     private var selected = ""
     private var reveal = false
     private var sidebar = false
-    private var gap: CGFloat = 6
+    private var gap: CGFloat = 3
     private static var icon = "default"
     var hidesBar = false { didSet { if hidesBar != oldValue { needsLayout = true } } }
     private var fullScreen: Bool { window?.styleMask.contains(.fullScreen) == true }
-    private var topHeight: CGFloat { hidesBar ? (fullScreen ? 6 : 32) : 36 }
+    private var topHeight: CGFloat { hidesBar ? (fullScreen ? 6 : 28) : 36 }
     var toolFrame: NSRect {
         var frame = paneFrame
         if frame.width < 380 {
@@ -444,13 +553,18 @@ final class WorkspaceHost: NSView {
 
     func configure(_ settings: ToolData) {
         hidesBar = settings["app:hidetabbar"] as? Bool == true
-        gap = CGFloat(max(0, min(32, settings["window:tilegapsize"] as? Int ?? 6)))
+        gap = CGFloat(max(0, min(32, settings["window:tilegapsize"] as? Int ?? 3)))
         (shown as? PaneSplit)?.setGap(gap)
         hideSidebar = settings["app:hidesidebar"] as? Bool == true
         sidebar = !hideSidebar && settings["app:tabbar"] as? String == "left"
         if (rail != nil) != (widgetsVisible && !hideSidebar) { updateRail() }
         reveal = true
         needsLayout = true
+    }
+
+    func refreshKeyChrome() {
+        buttons.forEach { $0.refreshKeyState() }
+        workspaces.needsDisplay = true
     }
 
     override init(frame: NSRect) {
@@ -462,6 +576,7 @@ final class WorkspaceHost: NSView {
         addSubview(tabs)
         add.invoke = { [weak self] in self?.action?("new-tab", "") }
         tools.invoke = { [weak self] in self?.showTools() }
+        update.iconTint = Chrome.accent
         update.invoke = { [weak self] in
             if let self { NativeUpdater.shared.show(in: self) }
         }
@@ -483,7 +598,7 @@ final class WorkspaceHost: NSView {
     required init?(coder: NSCoder) { nil }
     override func draw(_ dirtyRect: NSRect) {
         Chrome.canvas.setFill()
-        dirtyRect.fill()
+        bounds.intersection(dirtyRect).fill()
     }
     override var mouseDownCanMoveWindow: Bool { true }
 
@@ -498,8 +613,9 @@ final class WorkspaceHost: NSView {
         }
         guard !hidesBar else { return }
 
-        let y = bounds.height - 31.5
-        let left: CGFloat = fullScreen ? 7 : 80
+        let y = floor(bounds.height - 32)
+        let trafficEnd = window?.standardWindowButton(.zoomButton)?.frame.maxX ?? 68
+        let left: CGFloat = fullScreen ? 8 : ceil(trafficEnd) + 12
         let nameWidth = (workspaces.name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]).width
         let pickerWidth: CGFloat = bounds.width < 525 ? 44 : min(172, ceil(nameWidth) + 54)
         // A left-hand tab strip leaves space for more shortcuts. In either
@@ -510,14 +626,14 @@ final class WorkspaceHost: NSView {
         var right = bounds.width - 8
         update.isHidden = NativeUpdater.shared.available == nil
         var actions = [tools] + shortcuts
-        if !update.isHidden { actions.insert(update, at: max(1, min(count, actions.count))) }
+        if !update.isHidden { actions.insert(update, at: min(1, actions.count)) }
         for (i, button) in actions.enumerated() {
-            button.isHidden = i > count
+            button.isHidden = i > count && button !== update
             if button.isHidden { continue }
             right -= 32
-            button.frame = NSRect(x: right, y: y, width: 30, height: 29)
+            button.frame = NSRect(x: right, y: y, width: 30, height: 28)
         }
-        workspaces.frame = NSRect(x: left, y: y, width: pickerWidth, height: 29)
+        workspaces.frame = NSRect(x: left, y: y, width: pickerWidth, height: 28)
         let x = workspaces.frame.maxX + 6
         let oldSize = tabs.frame.size
         if sidebar {
@@ -527,8 +643,8 @@ final class WorkspaceHost: NSView {
                 button.frame = NSRect(x: 0, y: i * 34, width: Int(tabs.bounds.width), height: 31)
             }
             allTabs.isHidden = document.frame.height <= tabs.bounds.height
-            allTabs.frame = NSRect(x: x, y: y, width: 28, height: 29)
-            add.frame = NSRect(x: allTabs.isHidden ? x : allTabs.frame.maxX, y: y, width: 30, height: 29)
+            allTabs.frame = NSRect(x: x, y: y, width: 28, height: 28)
+            add.frame = NSRect(x: allTabs.isHidden ? x : allTabs.frame.maxX, y: y, width: 30, height: 28)
         } else {
             // Bound tab width even in an almost empty window. Overflow remains
             // scrollable by trackpad and reachable through the All Tabs drawer.
@@ -536,16 +652,17 @@ final class WorkspaceHost: NSView {
             let space = max(0, right - x - 48)
             let overflow = space < n * 114
             let step = min(184, max(114, floor(space / n)))
-            tabs.frame = NSRect(x: x, y: y, width: min(n * step, max(0, space - (overflow ? 28 : 0))), height: 29)
-            document.frame = NSRect(x: 0, y: 0, width: step * n, height: 29)
+            tabs.frame = NSRect(x: x, y: y, width: min(n * step, max(0, space - (overflow ? 28 : 0))), height: 28)
+            document.frame = NSRect(x: 0, y: 0, width: step * n, height: 28)
             for (i, button) in buttons.enumerated() {
-                button.frame = NSRect(x: CGFloat(i) * step, y: 0, width: step - 4, height: 29)
+                button.frame = NSRect(x: CGFloat(i) * step, y: 0, width: step - 4, height: 28)
             }
             allTabs.isHidden = !overflow
-            allTabs.frame = NSRect(x: tabs.frame.maxX, y: y, width: 28, height: 29)
-            add.frame = NSRect(x: overflow ? allTabs.frame.maxX : tabs.frame.maxX, y: y, width: 30, height: 29)
+            allTabs.frame = NSRect(x: tabs.frame.maxX, y: y, width: 28, height: 28)
+            add.frame = NSRect(x: overflow ? allTabs.frame.maxX : tabs.frame.maxX, y: y, width: 30, height: 28)
         }
-        if reveal || oldSize != tabs.frame.size, let button = buttons.first(where: { $0.id == selected }) {
+        if (reveal || oldSize != tabs.frame.size), !buttons.contains(where: \.isDragging),
+           let button = buttons.first(where: { $0.id == selected }) {
             document.scrollToVisible(button.frame)
             reveal = false
         }
@@ -668,12 +785,16 @@ final class WorkspaceHost: NSView {
 private final class WorkspaceButton: ChromeButton {
     var name = "Workspace"
     override func draw(_ dirtyRect: NSRect) {
-        if hovered {
+        let key = window?.isKeyWindow ?? true
+        if isHighlighted {
+            Chrome.pressed.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+        } else if hovered {
             Chrome.hover.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
         }
-        Chrome.symbol(symbol, Chrome.accent, x: 15, y: bounds.midY, size: 14)
-        Chrome.label(name, Chrome.text, x: 29, y: bounds.midY, width: bounds.width - 51, weight: .semibold)
+        Chrome.symbol(symbol, key ? Chrome.accent : Chrome.secondary, x: 15, y: bounds.midY, size: 14)
+        Chrome.label(name, key ? Chrome.text : Chrome.secondary, x: 29, y: bounds.midY, width: bounds.width - 51, weight: .semibold)
         Chrome.symbol("chevron.down", Chrome.secondary, x: bounds.maxX - 13, y: bounds.midY, size: 9)
     }
 }
@@ -689,6 +810,9 @@ private final class TabButton: ChromeButton {
     var move: ((String) -> Void)?
     private(set) var name = ""
     private var active = false
+    private(set) var isDragging = false
+    private var wasActiveOnDown = false
+    private var dragOrigin: NSPoint?
     private weak var destination: TabButton?
     private var dropTarget = false { didSet { needsDisplay = true } }
 
@@ -700,38 +824,75 @@ private final class TabButton: ChromeButton {
     }
     required init?(coder: NSCoder) { nil }
 
+    override var hot: Bool {
+        didSet { close.isHidden = !active && !hovered }
+    }
+
+    func refreshKeyState() {
+        close.isHidden = !active && !hovered
+        needsDisplay = true
+    }
+
     func update(_ name: String, symbol: String, active: Bool) {
         guard self.name != name || self.symbol != symbol || self.active != active else { return }
         self.name = name
         self.symbol = symbol
         self.active = active
         describe(name)
-        toolTip = name + (active ? "\nDouble-click to rename · Drag to reorder" : "\nDrag to reorder")
+        toolTip = name + (active ? "\nDouble-click to rename · Drag to reorder" : "\nDrag to reorder · Middle-click to close")
         close.describe("Close Tab · " + name)
         setAccessibilitySelected(active)
-        close.isHidden = !active
+        close.isHidden = !active && !hovered
         needsDisplay = true
     }
 
     override func layout() {
         super.layout()
-        close.frame = NSRect(x: bounds.maxX - 25, y: floor(bounds.midY - 10), width: 20, height: 20)
+        close.frame = NSRect(x: bounds.maxX - 24, y: floor(bounds.midY - 10), width: 20, height: 20)
     }
     override func draw(_ dirtyRect: NSRect) {
+        let key = window?.isKeyWindow ?? true
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
         if active || hovered || dropTarget {
-            (active ? Chrome.raised : Chrome.hover.withAlphaComponent(0.6)).setFill()
+            let fill = active ? Chrome.raised : (isHighlighted ? Chrome.pressed : Chrome.hover)
+            fill.setFill()
             path.fill()
-            (dropTarget ? Chrome.accent : Chrome.line).setStroke()
+            (dropTarget ? Chrome.accent : (active ? Chrome.line : Chrome.line.withAlphaComponent(0.6))).setStroke()
             path.stroke()
         }
-        Chrome.symbol(symbol, active ? Chrome.accent : Chrome.secondary, x: 16, y: bounds.midY, size: 11.5)
-        Chrome.label(name, active || hovered ? Chrome.text : Chrome.secondary, x: 30, y: bounds.midY,
-                     width: bounds.width - (active ? 57 : 38), weight: active ? .semibold : .medium)
+        let showClose = active || hovered
+        Chrome.symbol(symbol, (active && key) ? Chrome.accent : Chrome.secondary, x: 16, y: bounds.midY, size: 11.5)
+        let labelColor = active ? (key ? Chrome.text : Chrome.secondary) : (hovered ? Chrome.text : Chrome.secondary)
+        Chrome.label(name, labelColor, x: 30, y: bounds.midY,
+                     width: bounds.width - (showClose ? 55 : 38), weight: active ? .semibold : .medium)
     }
 
-    override func mouseDown(with event: NSEvent) { }
+    override func mouseDown(with event: NSEvent) {
+        wasActiveOnDown = active
+        dragOrigin = convert(event.locationInWindow, from: nil)
+        isDragging = false
+        if !active { invoke?() }
+    }
+    override func otherMouseUp(with event: NSEvent) {
+        if event.buttonNumber == 2, bounds.contains(convert(event.locationInWindow, from: nil)) {
+            close.invoke?()
+        }
+    }
+    override func rightMouseDown(with event: NSEvent) {
+        let menu = NSMenu()
+        let renameItem = menu.addItem(withTitle: "Rename Tab…", action: #selector(contextRename), keyEquivalent: "")
+        renameItem.target = self
+        menu.addItem(.separator())
+        let closeItem = menu.addItem(withTitle: "Close Tab", action: #selector(contextClose), keyEquivalent: "")
+        closeItem.target = self
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+    @objc private func contextRename() { rename?() }
+    @objc private func contextClose() { close.invoke?() }
     override func mouseDragged(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if !isDragging, let origin = dragOrigin, hypot(point.x - origin.x, point.y - origin.y) < 4 { return }
+        isDragging = true
         autoscroll(with: event)
         destination?.dropTarget = false
         destination = superview?.subviews.compactMap { $0 as? TabButton }.first {
@@ -740,13 +901,13 @@ private final class TabButton: ChromeButton {
         destination?.dropTarget = true
     }
     override func mouseUp(with event: NSEvent) {
+        defer { isDragging = false; dragOrigin = nil }
         if let target = destination {
             destination = nil
             target.dropTarget = false
             if target.bounds.contains(target.convert(event.locationInWindow, from: nil)) { move?(target.id) }
-        } else if bounds.contains(convert(event.locationInWindow, from: nil)) {
-            if active && event.clickCount == 2 { rename?() }
-            else if !active { invoke?() }
+        } else if !isDragging, bounds.contains(convert(event.locationInWindow, from: nil)), wasActiveOnDown, event.clickCount == 2 {
+            rename?()
         }
     }
 }

@@ -1,11 +1,6 @@
 .task
-frontend/dist
 dist/
-dist-dev/
-frontend/node_modules
 node_modules/
-frontend/bindings
-bindings/
 *.log
 *.tsbuildinfo
 bin/
@@ -20,28 +15,11 @@ mikework/
 aiplans/
 manifests/
 .env
-out
 .kilocode/package-lock.json
 
-# Yarn Modern
-.pnp.*
-.yarn/*
-!.yarn/patches
-!.yarn/plugins
-!.yarn/releases
-!.yarn/sdks
-!.yarn/versions
-
-
-*storybook.log
-storybook-static/
-
 test-results.xml
-
-docsite/
 
 .kilo-format-temp-*
 .superpowers
 .claude
 .worktrees/
-site/demo/

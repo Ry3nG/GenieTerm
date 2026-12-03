@@ -39,6 +39,28 @@ struct WindowSmoke {
     private static func run() throws {
         guard CommandLine.arguments.count == 2 else { throw fail("Expected path to the GenieTerm helper.") }
         try testNativeUpdates()
+        // Verify Kitty keyboard protocol, macOS line-editing, and CoreText font fallback resolution.
+        func syntheticKey(_ code: UInt16, _ flags: NSEvent.ModifierFlags, _ raw: String) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                             windowNumber: 0, context: nil, characters: raw,
+                             charactersIgnoringModifiers: raw, isARepeat: false, keyCode: code)!
+        }
+        guard TerminalKeys.sequence(for: syntheticKey(53, [], "\u{1b}"), appCursor: false, kittyFlags: 1) == "\u{1b}[27u",
+              TerminalKeys.sequence(for: syntheticKey(36, [.shift], "\r"), appCursor: false, kittyFlags: 1) == "\u{1b}[13;2u",
+              TerminalKeys.sequence(for: syntheticKey(34, [.control], "i"), appCursor: false, kittyFlags: 1) == "\u{1b}[105;5u",
+              TerminalKeys.macLineEdit(for: syntheticKey(123, [.command], "")) == "\u{01}",
+              TerminalKeys.macLineEdit(for: syntheticKey(124, [.command], "")) == "\u{05}",
+              TerminalKeys.macLineEdit(for: syntheticKey(51, [.command], "\u{7f}")) == "\u{15}" else {
+            throw fail("Kitty keyboard protocol or macOS line-editing sequence mismatch.")
+        }
+        let resolvedFont = TerminalRenderer.resolveFont(family: "NoSuchFontFamilyXYZ, Menlo", size: 14)
+        guard resolvedFont.familyName?.contains("Menlo") == true else {
+            throw fail("Font family fallback resolution did not pick Menlo: \(resolvedFont.fontName)")
+        }
+        let lineHeightCheck = try SettingsEdits.values(["term:lineheight": "1.25"])
+        guard lineHeightCheck["term:lineheight"] as? Double == 1.25 else {
+            throw fail("Line height setting did not validate.")
+        }
         let profile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: profile) }
@@ -176,10 +198,23 @@ struct WindowSmoke {
         try wait(row("\(resized.rows) \(resized.cols)") != nil, "PTY and grid dimensions")
         view.send("seq 1 150\r")
         try wait(row("150") != nil && (view.screen?.history ?? 0) > 0, "Scrollback")
+        view.clearTerminal()
+        try wait(view.screen?.history == 0, "Clear scrollback (Cmd+K)")
+        view.send("seq 1 150\r")
+        try wait(row("150") != nil && (view.screen?.history ?? 0) > 0, "Scrollback after clear")
         view.send("printf '%s%s\\n' tail- marker\r")
         try wait(row("tail-marker") != nil && view.screen?.latest?.exitcode == 0, "Tail command block")
         view.previousCommand(nil)
         try wait((view.screen?.offset ?? 0) > 0, "Previous command navigation")
+        // Option-click while scrolled away from the live prompt must not crash.
+        let optRect = view.cellRect(col: 2, row: 2)
+        let optPoint = view.convert(NSPoint(x: optRect.minX + 0.01, y: optRect.midY), to: nil)
+        let optDown = NSEvent.mouseEvent(with: .leftMouseDown, location: optPoint, modifierFlags: [.option], timestamp: 0,
+                                         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        let optUp = NSEvent.mouseEvent(with: .leftMouseUp, location: optPoint, modifierFlags: [.option], timestamp: 0,
+                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        view.mouseDown(with: optDown)
+        view.mouseUp(with: optUp)
         view.nextCommand(nil)
         try wait(view.screen?.offset == 0, "Next command navigation")
         view.send("/usr/bin/vim -Nu NONE -i NONE -n \"$HOME/terminal-test.txt\"\r")

@@ -14,9 +14,17 @@ func makeFileView(client: WaveClient, block: [String: Any], open: @escaping ([St
 }
 
 @MainActor
+final class ChromeDivider: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        Chrome.subtleLine.setFill()
+        bounds.intersection(dirtyRect).fill()
+    }
+}
+
+@MainActor
 class NativeToolView: NSView, NativeBlockLifecycle {
     let client: WaveClient
-    let blockID: String?
+    private(set) var blockID: String?
     var settings: [String: Any]
     let openBlock: ([String: Any]) -> Void
     var meta: [String: Any]
@@ -24,11 +32,14 @@ class NativeToolView: NSView, NativeBlockLifecycle {
     let address = NSTextField()
     let content = NSView()
     let footer = NSStackView()
-    private let stack = NSStackView()
+    private let toolbarDivider = ChromeDivider()
+    private let footerDivider = ChromeDivider()
     private var notice: NSView?
     let status = NSTextField(labelWithString: "")
     private(set) var disposed = false
     private var pendingUpdate: Task<Void, Never>?
+    private var recordSerial = 0
+    private var pendingRecords: [(serial: Int, changes: [String: Any])] = []
 
     init(client: WaveClient, block: [String: Any], settings: [String: Any], open: @escaping ([String: Any]) -> Void) {
         self.client = client
@@ -37,22 +48,16 @@ class NativeToolView: NSView, NativeBlockLifecycle {
         self.meta = block["meta"] as? [String: Any] ?? [:]
         self.openBlock = open
         super.init(frame: .zero)
-        for row in [toolbar, content, footer] { stack.addArrangedSubview(row) }
-        stack.orientation = .vertical
-        stack.spacing = 0
-        stack.alignment = .width
-        stack.distribution = .fill
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-        ])
+        for view in [toolbar, toolbarDivider, content, footerDivider, footer] {
+            view.translatesAutoresizingMaskIntoConstraints = true
+            addSubview(view)
+        }
         for row in [toolbar, footer] {
+            row.orientation = .horizontal
+            row.alignment = .centerY
             row.spacing = row === toolbar ? 2 : 6
-            row.edgeInsets = NSEdgeInsets(top: 5, left: 7, bottom: 5, right: 7)
+            row.edgeInsets = NSEdgeInsets(top: 4, left: row === toolbar ? 7 : 10, bottom: 4, right: row === toolbar ? 7 : 10)
             row.distribution = .fill
-            row.setHuggingPriority(.required, for: .vertical)
         }
         address.bezelStyle = .roundedBezel
         address.lineBreakMode = .byTruncatingMiddle
@@ -62,10 +67,40 @@ class NativeToolView: NSView, NativeBlockLifecycle {
         status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         status.lineBreakMode = .byTruncatingMiddle
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        status.setContentHuggingPriority(.defaultLow, for: .horizontal)
         footer.addArrangedSubview(status)
     }
 
     required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        let height = bounds.height
+        var bottomY: CGFloat = 0
+        if !footer.isHidden {
+            let footerHeight: CGFloat = 26
+            footer.frame = NSRect(x: 0, y: 0, width: width, height: footerHeight)
+            footerDivider.frame = NSRect(x: 0, y: footerHeight, width: width, height: 1)
+            bottomY = footerHeight + 1
+        }
+        if let notice {
+            let noticeHeight = max(28, notice.fittingSize.height)
+            notice.frame = NSRect(x: 0, y: bottomY, width: width, height: noticeHeight)
+            bottomY += noticeHeight
+        }
+        var topY = height
+        if !toolbar.isHidden {
+            let toolbarHeight: CGFloat = 34
+            toolbar.frame = NSRect(x: 0, y: max(bottomY, height - toolbarHeight), width: width, height: min(toolbarHeight, max(0, height - bottomY)))
+            toolbarDivider.frame = NSRect(x: 0, y: max(bottomY, toolbar.frame.minY - 1), width: width, height: toolbar.frame.minY > bottomY ? 1 : 0)
+            topY = toolbarDivider.frame.minY
+        }
+        content.frame = NSRect(x: 0, y: bottomY, width: width, height: max(0, topY - bottomY))
+        for child in content.subviews {
+            child.frame = content.bounds
+        }
+    }
 
     @discardableResult
     func addButton(_ symbol: String, _ title: String, _ action: Selector) -> NSButton {
@@ -77,7 +112,9 @@ class NativeToolView: NSView, NativeBlockLifecycle {
         button.bezelStyle = .texturedRounded
         button.showsBorderOnlyWhileMouseInside = true
         button.contentTintColor = Chrome.secondary
-        button.widthAnchor.constraint(equalToConstant: 25).isActive = true
+        let width = button.widthAnchor.constraint(equalToConstant: 25)
+        width.priority = .defaultHigh
+        width.isActive = true
         button.toolTip = title
         button.setAccessibilityLabel(title)
         toolbar.addArrangedSubview(button)
@@ -86,21 +123,35 @@ class NativeToolView: NSView, NativeBlockLifecycle {
 
     func show(_ view: NSView) {
         content.subviews.forEach { $0.removeFromSuperview() }
+        view.translatesAutoresizingMaskIntoConstraints = true
         view.frame = content.bounds
         view.autoresizingMask = [.width, .height]
         content.addSubview(view)
+        needsLayout = true
+    }
+
+    func setToolbarHidden(_ hidden: Bool) {
+        toolbar.isHidden = hidden
+        toolbarDivider.isHidden = hidden
+        needsLayout = true
+    }
+
+    func setFooterHidden(_ hidden: Bool) {
+        footer.isHidden = hidden
+        footerDivider.isHidden = hidden
+        needsLayout = true
     }
 
     func showNotice(_ view: NSView?) {
         if let notice {
-            stack.removeArrangedSubview(notice)
             notice.removeFromSuperview()
         }
         notice = view
         if let view {
-            view.setContentHuggingPriority(.required, for: .vertical)
-            stack.insertArrangedSubview(view, at: stack.arrangedSubviews.count - 1)
+            view.translatesAutoresizingMaskIntoConstraints = true
+            addSubview(view)
         }
+        needsLayout = true
     }
 
     func message(_ text: String, error: Bool = false) {
@@ -112,23 +163,69 @@ class NativeToolView: NSView, NativeBlockLifecycle {
     func record(_ changes: [String: Any]) {
         meta.merge(changes) { _, new in new }
         guard let blockID, !disposed else { return }
+        recordSerial += 1
+        let serial = recordSerial
+        pendingRecords.append((serial, changes))
+        if pendingRecords.count > 16 { pendingRecords.removeFirst(pendingRecords.count - 16) }
         let previous = pendingUpdate
         pendingUpdate = Task { [weak self] in
             await previous?.value
-            guard let self, !self.disposed else { return }
+            guard let self, self.blockID == blockID, !self.disposed else { return }
             do {
                 _ = try await self.client.rpc("setmeta", ["oref": "block:" + blockID, "meta": changes])
             } catch {
+                guard self.blockID == blockID else { return }
                 self.message("Could not save navigation. " + error.localizedDescription, error: true)
+            }
+            // Keep the record briefly so a broker echo arriving right after the RPC still matches.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                self?.pendingRecords.removeAll { $0.serial == serial }
             }
         }
     }
 
+    func isStaleRecord(_ next: [String: Any]) -> Bool {
+        guard pendingRecords.count > 1 else {
+            if let only = pendingRecords.first, Self.metaMatches(next, changes: only.changes) {
+                pendingRecords.removeAll()
+            }
+            return false
+        }
+        if let last = pendingRecords.last, Self.metaMatches(next, changes: last.changes) {
+            pendingRecords.removeAll()
+            return false
+        }
+        if let index = pendingRecords.dropLast().firstIndex(where: { Self.metaMatches(next, changes: $0.changes) }) {
+            pendingRecords.removeSubrange(0...index)
+            return true
+        }
+        return false
+    }
+
+    private static func metaMatches(_ meta: [String: Any], changes: [String: Any]) -> Bool {
+        for (key, value) in changes {
+            if let text = value as? String {
+                if (meta[key] as? String ?? "") != text { return false }
+            } else if let flag = value as? Bool {
+                if (meta[key] as? Bool ?? false) != flag { return false }
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+
     func focus() { window?.makeFirstResponder(address) }
-    func canClose() -> Bool { true }
+    func canClose(_ review: CloseReview) async -> Bool { true }
+    func detachFromBlock() {
+        blockID = nil
+        pendingUpdate?.cancel()
+        pendingRecords.removeAll()
+    }
     func dispose() {
         disposed = true
-        pendingUpdate?.cancel()
+        detachFromBlock()
     }
     func updateBlock(_ block: [String: Any]) {}
 
@@ -158,8 +255,14 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
     private var locationObservation: NSKeyValueObservation?
     private var downloads = Set<WKDownload>()
 
+    private static func nonEmpty(_ value: Any?) -> String? {
+        guard let raw = value as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     private var home: String {
-        meta["pinnedurl"] as? String ?? settings["web:defaulturl"] as? String ?? "https://github.com/Ry3nG/GenieTerm"
+        Self.nonEmpty(meta["pinnedurl"]) ?? Self.nonEmpty(settings["web:defaulturl"]) ?? "https://github.com/Ry3nG/GenieTerm"
     }
 
     override init(client: WaveClient, block: [String: Any], settings: [String: Any], open: @escaping ([String: Any]) -> Void) {
@@ -176,8 +279,8 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
         retry.controlSize = .small
         retry.setAccessibilityLabel("Retry loading this page")
         footer.addArrangedSubview(retry)
-        toolbar.isHidden = meta["web:hidenav"] as? Bool == true
-        footer.isHidden = true
+        setToolbarHidden(meta["web:hidenav"] as? Bool == true)
+        setFooterHidden(true)
         show(web)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -198,19 +301,26 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
             return url
         }
         if !text.contains(where: { $0.isWhitespace }), let url = URL(string: "http://" + text), let host = url.host {
-            if host == "localhost" || host.hasPrefix("[") || host.allSatisfy({ $0.isNumber || $0 == "." }) { return url }
+            if host == "localhost" || host.contains(":") || host.allSatisfy({ $0.isNumber || $0 == "." }) { return url }
             if host.contains(".") { return URL(string: "https://" + text) }
         }
         let query = text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? text
-        let template = search ?? "https://www.google.com/search?q={query}"
+        let template = Self.nonEmpty(search) ?? "https://www.google.com/search?q={query}"
         guard let url = URL(string: template.replacingOccurrences(of: "{query}", with: query)),
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
         return url
     }
 
     private func load(_ text: String) {
-        guard let url = Self.destination(text, search: settings["web:defaultsearch"] as? String) else {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            address.stringValue = ""
+            return
+        }
+        guard let url = Self.destination(trimmed, search: settings["web:defaultsearch"] as? String) else {
             address.stringValue = text
+            setFooterHidden(false)
+            message("Invalid URL or search template.", error: true)
             return
         }
         address.stringValue = url.absoluteString
@@ -245,7 +355,21 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
         else { web.reload() }
     }
     @objc private func external() {
-        if let url = web.url { NSWorkspace.shared.open(url) }
+        if let url = failedURL ?? web.url ?? Self.destination(address.stringValue, search: nil) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if hasFocus, event.modifierFlags.intersection([.command, .option, .control, .shift]) == [.command] {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "[": back(); return true
+            case "]": forward(); return true
+            case "r": reload(); return true
+            default: break
+            }
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     func selector(_ data: [String: Any]) async throws -> [String] {
@@ -263,7 +387,7 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         failedURL = nil
-        footer.isHidden = true
+        setFooterHidden(true)
         updateButtons()
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { updateLocation() }
@@ -273,7 +397,7 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
         guard !disposed else { return }
         failedURL = nil
         updateButtons()
-        footer.isHidden = false
+        setFooterHidden(false)
         message("The web page stopped responding. Retry to reload it.", error: true)
     }
     private func failed(_ error: Error) {
@@ -281,7 +405,7 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
         guard !disposed, (error as NSError).code != NSURLErrorCancelled else { return }
         if let url = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL,
            ["https", "http", "file"].contains(url.scheme?.lowercased() ?? "") { failedURL = url }
-        footer.isHidden = false
+        setFooterHidden(false)
         message(error.localizedDescription, error: true)
     }
 
@@ -318,7 +442,7 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
         failed(error)
     }
     override func focus() { window?.makeFirstResponder(web.url == nil ? address as NSView : web) }
-    override func canClose() -> Bool {
+    override func canClose(_ review: CloseReview) async -> Bool {
         guard !downloads.isEmpty else { return true }
         let alert = NSAlert()
         alert.messageText = "Closing this page will cancel active downloads."
@@ -337,9 +461,14 @@ final class NativeWebView: NativeToolView, WKNavigationDelegate, WKUIDelegate, W
     }
     override func updateBlock(_ block: [String: Any]) {
         settings = WorkspaceManager.settings
+        let next = block["meta"] as? [String: Any] ?? [:]
+        if isStaleRecord(next) {
+            setToolbarHidden(next["web:hidenav"] as? Bool == true)
+            return
+        }
         let old = meta["url"] as? String
-        meta = block["meta"] as? [String: Any] ?? [:]
-        toolbar.isHidden = meta["web:hidenav"] as? Bool == true
+        meta = next
+        setToolbarHidden(meta["web:hidenav"] as? Bool == true)
         if let url = meta["url"] as? String, url != old, url != web.url?.absoluteString { load(url) }
     }
 }

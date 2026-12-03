@@ -42,7 +42,7 @@
     "term:cursorblink": false,
     "term:copyonselect": true,
     "term:trimtrailingwhitespace": true,
-    "term:durable": false,
+    "term:durable": true,
     "preview:defaultsort": "name",
     "preview:fileview": "list"
 }

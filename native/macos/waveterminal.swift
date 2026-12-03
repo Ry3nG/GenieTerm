@@ -19,6 +19,7 @@ final class WaveTerminal {
     private var load: Task<Void, Error>?
     private var writer: Task<Void, Never>?
     private var deadline: Task<Void, Never>?
+    private var resizeDebounce: Task<Void, Never>?
     private var offset = 0
     private var epoch = 0
     private var held: [[String: Any]] = []
@@ -85,6 +86,8 @@ final class WaveTerminal {
         load = nil
         writer?.cancel()
         writer = nil
+        resizeDebounce?.cancel()
+        resizeDebounce = nil
         inputQueue = Data()
         held.removeAll()
         running = false
@@ -213,10 +216,20 @@ final class WaveTerminal {
     }
 
     func resize(cols: UInt16, rows: UInt16) {
-        self.cols = min(max(cols, 2), 1024)
-        self.rows = min(max(rows, 1), 512)
-        sizeChanged = true
-        writeNext()
+        let nextCols = min(max(cols, 2), 1024)
+        let nextRows = min(max(rows, 1), 512)
+        guard nextCols != self.cols || nextRows != self.rows else { return }
+        self.cols = nextCols
+        self.rows = nextRows
+        resizeDebounce?.cancel()
+        resizeDebounce = Task { [weak self] in
+            // Coalesce rapid live split/window resizes so interactive shells
+            // (especially remote bash/readline over SSH) receive one settled SIGWINCH.
+            try? await Task.sleep(nanoseconds: 75_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.sizeChanged = true
+            self.writeNext()
+        }
     }
 
     private var writable: Bool {

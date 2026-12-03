@@ -18,12 +18,6 @@
     "[typescriptreact]": {
         "editor.defaultFormatter": "esbenp.prettier-vscode"
     },
-    "[less]": {
-        "editor.defaultFormatter": "esbenp.prettier-vscode"
-    },
-    "[scss]": {
-        "editor.defaultFormatter": "esbenp.prettier-vscode"
-    },
     "[css]": {
         "editor.defaultFormatter": "esbenp.prettier-vscode"
     },
@@ -46,22 +40,18 @@
     "[go]": {
         "editor.defaultFormatter": "golang.go"
     },
-    "[mdx]": {
-        "editor.wordWrap": "on"
-    },
     "[md]": {
         "editor.wordWrap": "on"
-    },
-    "files.associations": {
-        "*.css": "tailwindcss"
     },
     "gopls": {
         "analyses": {
             "QF1003": false
         },
-        "directoryFilters": ["-tsunami/frontend/scaffold", "-dist", "-make"]
+        "directoryFilters": [
+            "-dist",
+            "-native/target"
+        ]
     },
-    "tailwindCSS.lint.suggestCanonicalClasses": "ignore",
     "go.coverageDecorator": {
         "type": "gutter"
     }

@@ -156,6 +156,24 @@ final class PaneSplit: NSSplitView, NSSplitViewDelegate {
         let extra = max(0, (6 - gap) / 2)
         return drawn.insetBy(dx: isVertical ? -extra : 0, dy: isVertical ? 0 : -extra)
     }
+
+    private func minPaneExtent(for splitView: NSSplitView) -> CGFloat {
+        let preferred: CGFloat = isVertical ? 120 : 80
+        let total = isVertical ? splitView.bounds.width : splitView.bounds.height
+        let count = CGFloat(max(1, splitView.arrangedSubviews.count))
+        let available = max(0, total - (count - 1) * dividerThickness)
+        return min(preferred, floor(available / (count * 2)))
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat,
+                   ofSubviewAt dividerIndex: Int) -> CGFloat {
+        proposedMinimumPosition + minPaneExtent(for: splitView)
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat,
+                   ofSubviewAt dividerIndex: Int) -> CGFloat {
+        proposedMaximumPosition - minPaneExtent(for: splitView)
+    }
     let node: PaneNode
     let changed: () -> Void
 
@@ -192,10 +210,21 @@ final class PaneSplit: NSSplitView, NSSplitViewDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
+        let views = arrangedSubviews
+        if event.clickCount == 2, views.count == node.children.count, views.count > 1 {
+            for item in node.children { item.size = 10.0 }
+            adjustSubviews()
+            changed()
+            return
+        }
+        let before = views.map { isVertical ? $0.frame.width : $0.frame.height }
         super.mouseDown(with: event)
-        guard subviews.count == node.children.count else { return }
-        for (child, item) in zip(subviews, node.children) {
-            item.size = max(1, Double(isVertical ? child.frame.width : child.frame.height))
+        let afterViews = arrangedSubviews
+        guard afterViews.count == node.children.count else { return }
+        let after = afterViews.map { isVertical ? $0.frame.width : $0.frame.height }
+        guard before.count != after.count || zip(before, after).contains(where: { abs($0 - $1) >= 0.5 }) else { return }
+        for (extent, item) in zip(after, node.children) {
+            item.size = max(1, Double(extent))
         }
         changed()
     }

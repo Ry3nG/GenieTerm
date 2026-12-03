@@ -22,12 +22,16 @@ void gt_close(void *terminal);
 void gt_input(void *terminal, const uint8_t *bytes, size_t length);
 void gt_resize(void *terminal, uint16_t cols, uint16_t rows);
 void gt_scroll(void *terminal, int32_t delta);
+void gt_clear_scrollback(void *terminal);
 void gt_jump_command(void *terminal, int32_t direction);
 char *gt_snapshot(void *terminal);
 char *gt_search(void *terminal, const char *query, int32_t start, int32_t end);
 char *gt_find(void *terminal, const char *query, int32_t row, int32_t col, bool backwards);
 char *gt_text_range(void *terminal, int32_t start_col, int32_t start_row,
                     int32_t end_col, int32_t end_row);
+char *gt_text_block(void *terminal, int32_t start_col, int32_t start_row,
+                    int32_t end_col, int32_t end_row);
+bool gt_wrapped_bounds(void *terminal, int32_t row, int32_t *first, int32_t *last);
 void gt_free_string(char *string);
 
 char *gt_take_commands(void *terminal);

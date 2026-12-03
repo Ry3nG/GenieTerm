@@ -64,31 +64,40 @@ struct ToolContext {
 
     func openTarget(_ raw: String, forward: Bool) {
         guard !raw.isEmpty, raw.rangeOfCharacter(from: .controlCharacters) == nil else { return }
-        let value = raw.hasPrefix("localhost:") || raw.hasPrefix("127.0.0.1:") ? "http://" + raw : raw
-        if let url = URLComponents(string: value), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
-           let address = url.host, url.user == nil {
+        let lower = raw.lowercased()
+        let value = (lower.hasPrefix("localhost:") || lower.hasPrefix("127.0.0.1:")
+                     || lower.hasPrefix("0.0.0.0:") || lower.hasPrefix("[::1]:")) ? "http://" + raw : raw
+        if let url = URLComponents(string: value), let scheme = url.scheme?.lowercased(),
+           ["https", "http"].contains(scheme), let address = url.host, url.user == nil {
             let local = ["localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1"].contains(address.lowercased())
             if local && !host.isEmpty && forward {
-                let port = url.port ?? (url.scheme == "https" ? 443 : 80)
+                let port = url.port ?? (scheme == "https" ? 443 : 80)
                 guard (1...65535).contains(port), confirmAction("Forward port \(port) from \(host)?", value) else { return }
+                let remoteHost = (address == "[::1]" || address == "::1") ? "::1" : "127.0.0.1"
                 Task {
                     do {
-                        let tunnel = try await client.rpc("portforwardstart", ["connname":host, "remoteport":port]) as? ToolData
+                        let tunnel = try await client.rpc("portforwardstart", ["connname": host, "remotehost": remoteHost, "remoteport": port]) as? ToolData
                         guard let localPort = tunnel?["localport"] as? Int else { throw WaveError("Forward is unavailable.") }
                         var target = url
                         target.host = "127.0.0.1"
                         target.port = localPort
-                        if let address = target.string { open(["view":"web", "url":address]) }
-                    } catch { NSAlert(error:error).runModal() }
+                        if let address = target.string { open(["view": "web", "url": address]) }
+                    } catch { NSAlert(error: error).runModal() }
                 }
-            } else { open(["view":"web", "url":value]) }
+            } else { open(["view": "web", "url": value]) }
             return
         }
         var path = raw
-        if raw.hasPrefix("file://"), let url = URL(string: raw) { path = url.path }
-        else if raw.contains("://") || !raw.contains("/") { return }
+        if lower.hasPrefix("file://"), let url = URL(string: raw) { path = url.path }
+        else if raw.contains("://") || (!raw.contains("/") && !TerminalView.isLinkToken(raw)) { return }
+        var attributes: ToolData = ["view": "preview", "connection": host]
+        if let match = FileText.positionSuffix(in: path) {
+            attributes["file:position"] = String(path[match].dropFirst())
+            path.removeSubrange(match)
+        }
         if !path.hasPrefix("/") && !path.hasPrefix("~/") { path = (cwd as NSString).appendingPathComponent(path) }
-        open(["view":"preview", "file":path, "connection":host])
+        attributes["file"] = path
+        open(attributes)
     }
 }
 
@@ -212,20 +221,28 @@ struct FeatureTour: View {
                 Text("Open a shell and resume the tour from Help.").foregroundStyle(.secondary)
             } else {
                 Button("Open " + title) {
+                    Task {
+                        let next = index + 1
+                        let done = next == Self.topics.count
+                        let meta = ["onboarding:featureversion": Self.version, "onboarding:featuretour": done ? "done" : "active",
+                                    "onboarding:featurestep": Self.topics[done ? 0 : next].0]
+                        _ = try? await ctx.client.service("object", "UpdateObjectMeta", ["client:" + clientID, meta])
+                    }
                     switch id {
                     case "output": ctx.open(["action": "inspector"])
                     case "host": ctx.open(["view": "host", "connection": ctx.host, "host:tab": "ports"])
                     case "files": ctx.openView("preview")
                     default: ctx.open(["action": id])
                     }
-                }
+                }.buttonStyle(.gtSecondary)
             }
-            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            if !error.isEmpty { Text(error).font(.system(size: 12)).foregroundStyle(.red) }
             Spacer()
             HStack {
-                Button("Back") { move(to: index - 1) }.disabled(index == 0)
+                Button("Back") { move(to: index - 1) }.buttonStyle(.gtSecondary).disabled(index == 0)
                 Spacer()
                 Button(index + 1 == Self.topics.count ? "Finish" : "Next") { move(to: index + 1) }
+                    .buttonStyle(.gtPrimary)
                     .keyboardShortcut(.defaultAction)
             }.disabled(saving)
         }
@@ -257,8 +274,14 @@ private struct ToolPalette: View {
         return items.filter { item in
             let action = item.representedObject as? String ?? ""
             if action.isEmpty {
-                guard let selector = item.action, ["saveDocument:", "cut:", "copy:", "paste:", "undo:", "redo:",
-                       "selectAll:", "performMiniaturize:", "performClose:"].contains(NSStringFromSelector(selector)) else { return false }
+                guard let selector = item.action else { return false }
+                let name = NSStringFromSelector(selector)
+                if name == "saveDocument:" {
+                    guard ["preview", "codeeditor"].contains(ctx.meta["view"] as? String ?? "") else { return false }
+                } else if !["cut:", "copy:", "paste:", "undo:", "redo:",
+                            "selectAll:", "performMiniaturize:", "performClose:"].contains(name) {
+                    return false
+                }
             }
             if action == (help ? "help" : "palette") { return false }
             if ctx.terminal == nil, ["completion","inspector","reconnect","explain","fix","previous-command",
@@ -331,12 +354,14 @@ struct PaletteSearch: NSViewRepresentable {
     var close: () -> Void
 
     var placeholder = "Find an action or shortcut"
+    var focusTrigger = 0
 
     func makeCoordinator() -> Delegate { Delegate(self) }
     func makeNSView(context: Context) -> NSSearchField {
         let field = NSSearchField()
         field.placeholderString = placeholder
         field.delegate = context.coordinator
+        context.coordinator.lastFocusTrigger = focusTrigger
         DispatchQueue.main.async {
             if field.isEnabled, !field.isHiddenOrHasHiddenAncestor { field.window?.makeFirstResponder(field) }
         }
@@ -348,11 +373,18 @@ struct PaletteSearch: NSViewRepresentable {
         if field.stringValue != query, (field.currentEditor() as? NSTextInputClient)?.hasMarkedText() != true {
             field.stringValue = query
         }
+        if context.coordinator.lastFocusTrigger != focusTrigger {
+            context.coordinator.lastFocusTrigger = focusTrigger
+            DispatchQueue.main.async {
+                if field.isEnabled, !field.isHiddenOrHasHiddenAncestor { field.window?.makeFirstResponder(field) }
+            }
+        }
     }
 
     @MainActor
     final class Delegate: NSObject, NSSearchFieldDelegate {
         var search: PaletteSearch
+        var lastFocusTrigger = 0
         init(_ search: PaletteSearch) { self.search = search }
         func controlTextDidChange(_ notification: Notification) {
             if let field = notification.object as? NSSearchField { search.query = field.stringValue }
@@ -363,7 +395,12 @@ struct PaletteSearch: NSViewRepresentable {
             case "moveUp:": search.navigate(-1)
             case "moveDown:": search.navigate(1)
             case "insertNewline:": search.run()
-            case "cancelOperation:": search.close()
+            case "cancelOperation:":
+                if let window = control.window, let surface = ToolPanels.shared.surface(in: window) {
+                    surface.cancelOperation(nil)
+                } else {
+                    search.close()
+                }
             default: return false
             }
             return true

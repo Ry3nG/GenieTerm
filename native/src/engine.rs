@@ -29,6 +29,8 @@ impl EventListener for Replies {
                 | Event::TextAreaSizeRequest(_)
                 | Event::Bell
                 | Event::ClipboardStore(..)
+                | Event::Title(_)
+                | Event::ResetTitle
         ) {
             self.0.lock().unwrap().push(event);
         }
@@ -66,6 +68,7 @@ pub struct Engine {
     history: usize,
     pub bell: bool,
     pub clipboard: Option<String>,
+    pub title: String,
     term: Term<Replies>,
     parser: ansi::Processor,
     observer_parser: Parser,
@@ -78,6 +81,7 @@ impl Engine {
         let replies = Replies::default();
         let config = Config {
             scrolling_history: 2000,
+            kitty_keyboard: true,
             ..Config::default()
         };
         Self {
@@ -86,6 +90,7 @@ impl Engine {
             theme: [u32::MAX; 18],
             bell: false,
             clipboard: None,
+            title: String::new(),
             parser: ansi::Processor::new(),
             observer_parser: Parser::new(),
             commands: CommandTracker::default(),
@@ -99,6 +104,7 @@ impl Engine {
             self.history = history;
             self.term.set_options(Config {
                 scrolling_history: history,
+                kitty_keyboard: true,
                 ..Config::default()
             });
         }
@@ -153,6 +159,18 @@ impl Engine {
                     self.clipboard = Some(text);
                     continue;
                 }
+                Event::Title(text) => {
+                    self.title = text
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(256)
+                        .collect();
+                    continue;
+                }
+                Event::ResetTitle => {
+                    self.title.clear();
+                    continue;
+                }
                 Event::ColorRequest(index, format) => {
                     format(render::rgb(render::palette(&self.term, &self.theme, index)))
                 }
@@ -177,6 +195,78 @@ impl Engine {
         let history = self.term.history_size() as i32;
         self.term
             .scroll_display(Scroll::Delta(delta.clamp(-history, history)));
+    }
+
+    pub fn clear_scrollback(&mut self) {
+        use alacritty_terminal::vte::ansi::Handler;
+        self.term.clear_screen(ansi::ClearMode::Saved);
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    pub fn text_block(&self, start_row: i32, start_col: i32, end_row: i32, end_col: i32) -> String {
+        let offset = self.term.grid().display_offset() as i32;
+        let top = self.term.topmost_line().0;
+        let bottom = self.term.screen_lines() as i32 - 1;
+        let cols = self.term.columns() as i32;
+        let r0 = (start_row - offset).clamp(top, bottom);
+        let r1 = (end_row - offset).clamp(top, bottom);
+        let (first_row, last_row) = (r0.min(r1), r0.max(r1));
+        let (c0, c1) = (start_col.clamp(0, cols), end_col.clamp(0, cols));
+        let (first_col, last_col) = (c0.min(c1), c0.max(c1));
+        if first_col == last_col {
+            return String::new();
+        }
+        let mut lines = Vec::with_capacity((last_row - first_row + 1) as usize);
+        let grid = self.term.grid();
+        for row in first_row..=last_row {
+            let cells = &grid[Line(row)];
+            let mut row_first = first_col as usize;
+            let mut row_last = (last_col - 1) as usize;
+            if row_first > 0
+                && cells[Column(row_first)]
+                    .flags
+                    .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
+            {
+                row_first -= 1;
+            }
+            if row_last + 1 < cols as usize
+                && cells[Column(row_last)]
+                    .flags
+                    .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR)
+            {
+                row_last += 1;
+            }
+            let line = self.term.bounds_to_string(
+                Point::new(Line(row), Column(row_first)),
+                Point::new(Line(row), Column(row_last)),
+            );
+            lines.push(line.trim_end().to_owned());
+        }
+        lines.join("\n")
+    }
+
+    pub fn wrapped_bounds(&self, row: i32) -> [i32; 2] {
+        let top = self.term.topmost_line().0;
+        let bottom = self.term.screen_lines() as i32 - 1;
+        let clamped = row.clamp(top, bottom);
+        let last_col = self.term.last_column();
+        let mut first = clamped;
+        while first > top
+            && self.term.grid()[Line(first - 1)][last_col]
+                .flags
+                .contains(alacritty_terminal::term::cell::Flags::WRAPLINE)
+        {
+            first -= 1;
+        }
+        let mut last = clamped;
+        while last < bottom
+            && self.term.grid()[Line(last)][last_col]
+                .flags
+                .contains(alacritty_terminal::term::cell::Flags::WRAPLINE)
+        {
+            last += 1;
+        }
+        [first, last]
     }
 
     pub fn jump_command(&mut self, direction: i32) {
@@ -289,7 +379,7 @@ impl Engine {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        render::snapshot(&self.term, &self.theme, &self.commands)
+        render::snapshot(&self.term, &self.theme, &self.commands, &self.title)
     }
 
     pub fn take_commands(&mut self) -> Vec<commands::Command> {
@@ -298,5 +388,22 @@ impl Engine {
 
     pub fn retained_commands(&self) -> Vec<commands::Command> {
         self.commands.retained(&self.term)
+    }
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::Engine;
+
+    #[test]
+    fn text_block_expands_partial_wide_chars() {
+        let mut term = Engine::new(8, 3);
+        // Row 0: a(0) 中(1,2) b(3)
+        // Row 1: 1(0) 2(1)    3(2) 4(3)
+        term.feed("a中b\r\n1234".as_bytes());
+        // Left boundary lands on WIDE_CHAR_SPACER (col 2): expands left to include '中'.
+        assert_eq!(term.text_block(0, 2, 1, 4), "中b\n34");
+        // Right boundary lands on WIDE_CHAR (col 1, exclusive 2): expands right to include '中'.
+        assert_eq!(term.text_block(0, 0, 1, 2), "a中\n12");
     }
 }

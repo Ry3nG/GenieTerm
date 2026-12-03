@@ -54,14 +54,25 @@ final class MarkdownPreview: NSView, NSTextViewDelegate {
             let contents = NSButton(title: "Contents", target: self, action: #selector(selectHeading))
             contents.image = NSImage(systemSymbolName: "list.bullet", accessibilityDescription: nil)
             contents.imagePosition = .imageLeading
-            addSubview(contents)
+            contents.bezelStyle = .texturedRounded
+            contents.showsBorderOnlyWhileMouseInside = true
+            contents.contentTintColor = Chrome.secondary
             contents.controlSize = .small
+            contents.font = .systemFont(ofSize: 11.5, weight: .medium)
             contents.translatesAutoresizingMaskIntoConstraints = false
+            let divider = ChromeDivider()
+            divider.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(contents)
+            addSubview(divider)
             NSLayoutConstraint.activate([
-                contents.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-                contents.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-                contents.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-                scroll.topAnchor.constraint(equalTo: contents.bottomAnchor, constant: 4),
+                contents.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+                contents.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+                contents.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
+                divider.topAnchor.constraint(equalTo: contents.bottomAnchor, constant: 5),
+                divider.leadingAnchor.constraint(equalTo: leadingAnchor),
+                divider.trailingAnchor.constraint(equalTo: trailingAnchor),
+                divider.heightAnchor.constraint(equalToConstant: 1),
+                scroll.topAnchor.constraint(equalTo: divider.bottomAnchor),
             ])
         } else {
             scroll.topAnchor.constraint(equalTo: topAnchor).isActive = true
@@ -94,13 +105,21 @@ final class MarkdownPreview: NSView, NSTextViewDelegate {
         guard headings.indices.contains(index) else { return }
         let range = NSRange(location: headings[index], length: 0)
         text.setSelectedRange(range)
-        text.scrollRangeToVisible(range)
+        if let layout = text.layoutManager, let container = text.textContainer {
+            layout.ensureLayout(for: container)
+            let glyph = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            let rect = layout.boundingRect(forGlyphRange: glyph, in: container)
+            let top = max(0, rect.minY + text.textContainerOrigin.y - 8)
+            text.scroll(NSPoint(x: 0, y: top))
+        } else {
+            text.scrollRangeToVisible(range)
+        }
     }
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         guard let url = link as? URL else { return true }
         if url.absoluteString.hasPrefix("#"), let fragment = String(url.absoluteString.dropFirst()).removingPercentEncoding,
-           let index = anchors[fragment] {
+           let index = anchors[fragment.lowercased()] {
             jump(index)
         } else if ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil {
             NSWorkspace.shared.open(url)

@@ -142,6 +142,12 @@ func (w *Watcher) GetFullConfig() FullConfigType {
 	return w.fullConfig
 }
 
+func (w *Watcher) Reload() {
+	w.mutex.Lock()
+	defer w.mutex.Unlock()
+	w.handleSettingsFileEvent(fsnotify.Event{}, "")
+}
+
 func (w *Watcher) handleEvent(event fsnotify.Event) {
 	w.mutex.Lock()
 	defer w.mutex.Unlock()

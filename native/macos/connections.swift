@@ -15,10 +15,12 @@ func canChangeConnection(_ meta: ToolData) -> Bool {
 }
 
 extension WorkspaceManager {
-    func changeConnection(_ target: String, pane: BlockPane, tab: WorkspaceTab, window: WorkspaceWindow) async throws {
+    func changeConnection(_ target: String, durable: Bool? = nil, pane: BlockPane, tab: WorkspaceTab, window: WorkspaceWindow) async throws {
         let name = target == "local" ? "" : target
         guard canChangeConnection(pane.meta) else {
-            try await addBlock(["view": "term", "controller": "shell", "connection": name], in: window)
+            var meta: ToolData = ["view": "term", "controller": "shell", "connection": name]
+            if let durable { meta["term:durable"] = durable }
+            try await addBlock(meta, in: window)
             return
         }
         // Use ordinary navigation to keep the transfer queue, protect edits and
@@ -28,7 +30,9 @@ extension WorkspaceManager {
             return
         }
         guard name != blockConnection(pane.object) else { return }
-        guard pane.lifecycle?.canClose() != false else { return }
+        let review = CloseReview()
+        defer { review.finish() }
+        guard await pane.lifecycle?.canClose(review) != false else { return }
         if let terminal = pane.terminal {
             let count = try await client.rpc("durablejobcount", ["blockids": [pane.id]]) as? Int
             guard let count else { throw WaveError("Cannot verify this terminal’s session.") }
@@ -38,7 +42,8 @@ extension WorkspaceManager {
                                     "This ends the current shell and stops its programs. Choose New Shell to keep this session.") else { return }
             }
         }
-        let meta: ToolData = ["connection": name.isEmpty ? NSNull() as Any : name, "cmd:cwd": NSNull()]
+        var meta: ToolData = ["connection": name.isEmpty ? NSNull() as Any : name, "cmd:cwd": NSNull()]
+        if let durable { meta["term:durable"] = durable }
         let grid = pane.terminal?.currentGrid()
         _ = try await client.rpc("setmeta", ["oref":"block:" + pane.id, "meta": meta])
         let block = try await object("block:" + pane.id)
@@ -98,20 +103,26 @@ struct Connections: View {
     let close: () -> Void
     @State private var hosts = [String]()
     @State private var names = [String: SSHDisplay]()
+    @State private var configs = [String: ToolData]()
     @State private var statuses = [String: ToolData]()
     @State private var host = ""
     @State private var user = ""
     @State private var port = ""
     @State private var durable: Bool?
     @State private var error = ""
-    @State private var pending: Task<Void,Never>?
+    @State private var pending: Task<Void, Never>?
+    @State private var pendingTarget: String?
+    @State private var pendingStarted: Date?
+    @State private var elapsedSeconds = 0
     @State private var activity = ""
     @State private var listError = ""
+    @State private var loadingList = true
     @State private var refresh = UUID()
     @State private var observation: UUID?
     @State private var expanded = false
     @State private var selection: String?
     @State private var hover: String?
+    @State private var focusTick = 0
 
     private var current: String { ctx.host.isEmpty ? "local" : ctx.host }
     private var query: String { host.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -151,9 +162,17 @@ struct Connections: View {
         let newPort = port.trimmingCharacters(in: .whitespacesAndNewlines)
         selection = target
         error = ""
+        pendingTarget = target
+        pendingStarted = Date()
+        elapsedSeconds = 0
         activity = "Connecting to " + target
         pending = Task {
-            defer { pending = nil }
+            defer {
+                pending = nil
+                pendingTarget = nil
+                pendingStarted = nil
+                elapsedSeconds = 0
+            }
             do {
                 var keywords: ToolData = [:]
                 if useOptions, !newUser.isEmpty { keywords["ssh:user"] = newUser }
@@ -172,8 +191,10 @@ struct Connections: View {
                 close()
                 if view == "switch" {
                     if target != current || !canChangeConnection(ctx.meta) {
-                        ctx.open(["action":"change-connection", "value":target])
-                    } else if target != "local", ctx.terminal != nil { ctx.open(["action":"reconnect"]) }
+                        var payload: ToolData = ["action": "change-connection", "value": target]
+                        if let override { payload["durable"] = override }
+                        ctx.open(payload)
+                    } else if target != "local", ctx.terminal != nil { ctx.open(["action": "reconnect"]) }
                 } else {
                     var meta: ToolData = ["view":view, "connection":target == "local" ? "" : target]
                     if view == "term" {
@@ -190,9 +211,17 @@ struct Connections: View {
         let target = name
         guard !target.isEmpty, pending == nil else { return }
         error = ""
+        pendingTarget = target
+        pendingStarted = Date()
+        elapsedSeconds = 0
         activity = action == "conndisconnect" ? "Disconnecting " + target : "Updating helper on " + target
         pending = Task {
-            defer { pending = nil }
+            defer {
+                pending = nil
+                pendingTarget = nil
+                pendingStarted = nil
+                elapsedSeconds = 0
+            }
             do {
                 let data: Any
                 if action == "conndisconnect" { data = target }
@@ -206,131 +235,238 @@ struct Connections: View {
         let known = local || hosts.contains(item)
         let label = names[item]?.label ?? ""
         let state = local ? "connected" : (statuses[item]?["status"] as? String ?? "")
-        return HStack(spacing: 6) {
-            Button {
-                if expanded { selection = item }
-                else { connect("switch", target: item) }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: local ? "desktopcomputer" : known ? "server.rack" : "plus")
-                        .foregroundColor(Color(nsColor: Chrome.accent)).frame(width:18)
-                    VStack(alignment:.leading, spacing:1) {
-                        Text(local ? "This Mac" : label.isEmpty ? item : label).fontWeight(.medium)
-                        if !label.isEmpty { Text(item).font(.caption).foregroundStyle(.secondary) }
-                    }.lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength:0)
-                    if !known { Text("New SSH").font(.caption).foregroundStyle(.secondary) }
-                    if item == current { Text("Current").font(.caption).foregroundStyle(.secondary) }
-                    if !state.isEmpty {
-                        Circle().fill(state == "connected" ? Color.green : state == "error" ? .red : .secondary)
-                            .frame(width:6,height:6).help(state).accessibilityLabel(state)
+        let isPending = pendingTarget == item
+        let otherPending = pendingTarget != nil && !isPending
+        let accent = Color(nsColor: Chrome.accent)
+        let phaseLabel: String = {
+            if state == "connecting" { return elapsedSeconds >= 2 ? "Connecting… \(elapsedSeconds)s" : "Connecting…" }
+            if activity.hasPrefix("Updating") { return "Updating helper…" }
+            if activity.hasPrefix("Disconnecting") { return "Disconnecting…" }
+            return elapsedSeconds >= 2 ? "Connecting… \(elapsedSeconds)s" : "Connecting…"
+        }()
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Button {
+                    if expanded { selection = item }
+                    else { connect("switch", target: item) }
+                } label: {
+                    HStack(spacing: 10) {
+                        if isPending {
+                            GTSpinner(size: 14, lineWidth: 1.8, tint: accent).frame(width: 18)
+                        } else {
+                            Image(systemName: local ? "desktopcomputer" : known ? "server.rack" : "plus")
+                                .foregroundColor(accent).frame(width: 18)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(local ? "This Mac" : label.isEmpty ? item : label)
+                                .font(.system(size: 13, weight: isPending || selected ? .semibold : .medium))
+                                .foregroundColor(Color(nsColor: Chrome.text))
+                            if !label.isEmpty {
+                                Text(item).font(.system(size: 11)).foregroundColor(Color(nsColor: Chrome.secondary))
+                            }
+                        }.lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        if isPending {
+                            HStack(spacing: 5) {
+                                GTActivityDot(color: accent, size: 6)
+                                Text(phaseLabel)
+                                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                    .foregroundColor(accent)
+                            }
+                        } else {
+                            if !known { Text("New SSH").font(.system(size: 11)).foregroundColor(Color(nsColor: Chrome.secondary)) }
+                            if item == current { Text("Current").font(.system(size: 11)).foregroundColor(Color(nsColor: Chrome.secondary)) }
+                            if !state.isEmpty {
+                                if state == "connecting" {
+                                    GTActivityDot(color: accent, size: 6).help(state).accessibilityLabel(state)
+                                } else {
+                                    Circle().fill(state == "connected" ? Color.green : state == "error" ? .red : Color(nsColor: Chrome.secondary))
+                                        .frame(width: 6, height: 6).help(state).accessibilityLabel(state)
+                                }
+                            }
+                        }
+                    }.frame(maxWidth: .infinity, minHeight: 34).contentShape(Rectangle())
+                }
+                .disabled(pending != nil)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                if isPending {
+                    Button("Cancel") { pending?.cancel(); focusTick += 1 }
+                        .buttonStyle(.gtGhostCompact)
+                } else {
+                    GTIconButton(symbol: "slider.horizontal.3", label: "Connection options for " + item, size: 26, symbolSize: 11.5) {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            expanded = selected ? !expanded : true
+                            selection = item
+                        }
                     }
-                }.frame(maxWidth:.infinity,minHeight:32).contentShape(Rectangle())
-            }.accessibilityAddTraits(selected ? .isSelected : [])
-            Button {
-                expanded = selected ? !expanded : true
-                selection = item
-            } label: {
-                Image(systemName:"slider.horizontal.3").foregroundStyle(.secondary)
-                    .frame(width:26,height:26).contentShape(Rectangle())
-            }.help("Connection options").accessibilityLabel("Connection options for " + item)
-        }.buttonStyle(.plain).padding(.horizontal,9).padding(.vertical,2)
-            .background(RoundedRectangle(cornerRadius:7).fill(selected ? Color(nsColor:Chrome.accent).opacity(0.14)
-                : hover == item ? Color(nsColor:Chrome.hover) : .clear))
-            .onHover { if $0 { hover = item } else if hover == item { hover = nil } }
+                    .disabled(pending != nil)
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 2)
+            if isPending {
+                GTProgressBar(tint: accent, height: 2)
+                    .padding(.horizontal, 9)
+                    .padding(.bottom, 5)
+                    .transition(.opacity)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isPending ? accent.opacity(0.14)
+                      : selected ? accent.opacity(0.12)
+                      : hover == item && pending == nil ? Color(nsColor: Chrome.hover) : .clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isPending ? accent.opacity(0.42) : .clear, lineWidth: 1)
+        )
+        .opacity(otherPending ? 0.45 : 1)
+        .animation(.easeOut(duration: 0.16), value: isPending)
+        .animation(.easeOut(duration: 0.16), value: otherPending)
+        .onHover { if $0 { hover = item } else if hover == item { hover = nil } }
     }
     private var options: some View {
-        VStack(alignment:.leading, spacing:9) {
+        let savedUser = configs[name]?["ssh:user"] as? String ?? ""
+        let savedPort = (configs[name]?["ssh:port"] as? NSNumber)?.stringValue ?? configs[name]?["ssh:port"] as? String ?? ""
+        return VStack(alignment: .leading, spacing: 10) {
             if supportsDurable {
-                HStack {
-                    TextField("SSH user", text: $user).accessibilityLabel("SSH user")
-                    TextField("SSH port", text: $port).frame(width:75).accessibilityLabel("SSH port")
+                HStack(spacing: 8) {
+                    GTTextField(placeholder: savedUser.isEmpty ? "SSH user" : savedUser, text: $user, monospaced: true, accessibility: "SSH user") {
+                        connect("switch", target: name)
+                    }
+                    GTTextField(placeholder: savedPort.isEmpty ? "Port" : savedPort, text: $port, monospaced: true, accessibility: "SSH port") {
+                        connect("switch", target: name)
+                    }
+                    .frame(width: 82)
                 }
                 if !user.isEmpty || !port.isEmpty {
-                    Text("Connecting saves these overrides for \(name).").lineLimit(2).font(.caption).foregroundStyle(.secondary)
+                    Text("Connecting saves these overrides for \(name).")
+                        .lineLimit(2)
+                        .font(.system(size: 11))
+                        .foregroundColor(Color(nsColor: Chrome.secondary))
                 }
-                Toggle("Keep new shells running after disconnect", isOn: keepShell).toggleStyle(.checkbox)
-                HStack {
+                Toggle("Keep new shells running after disconnect", isOn: keepShell)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 12))
+                HStack(spacing: 6) {
                     Button("Update Helper…") {
                         if confirmAction("Install GenieTerm on \(name)?", "This updates the remote helper.") { manage("connreinstallwsh") }
                     }
+                    .buttonStyle(.gtGhostCompact)
                     if status["status"] as? String == "connected" {
                         Button("Disconnect…") {
                             if confirmAction("Disconnect \(name)?", "Active tunnels and non-durable shells will disconnect.") { manage("conndisconnect") }
                         }
+                        .buttonStyle(.gtDestructiveCompact)
                     }
-                }.buttonStyle(.link)
-            }
-            HStack {
-                Button("Host") { connect("host",target:name) }
-                Button("Files") { connect("preview",target:name) }
-                Button("New Shell") { connect("term",target:name) }
-                Spacer()
-                if canChangeConnection(ctx.meta) {
-                    Button("Switch Here") { connect("switch",target:name) }.buttonStyle(.borderedProminent)
                 }
             }
-        }.controlSize(.small).disabled(name.isEmpty || pending != nil)
+            HStack(spacing: 6) {
+                Button("Host") { connect("host", target: name) }.buttonStyle(.gtSecondaryCompact)
+                Button("Files") { connect("preview", target: name) }.buttonStyle(.gtSecondaryCompact)
+                Button("New Shell") { connect("term", target: name) }.buttonStyle(.gtSecondaryCompact)
+                Spacer()
+                if canChangeConnection(ctx.meta) {
+                    Button("Switch Here") { connect("switch", target: name) }.buttonStyle(.gtPrimaryCompact)
+                }
+            }
+        }
+        .disabled(name.isEmpty || pending != nil)
     }
     var body: some View {
         let items = choices
         let target = name
-        VStack(alignment:.leading,spacing:9) {
-            PaletteSearch(query: $host, navigate: { delta in
-                guard pending == nil, !items.isEmpty else { return }
-                let index = items.firstIndex(of: target) ?? 0
-                selection = items[(index + delta + items.count) % items.count]
-            }, run: { connect("switch", target: name) }, close: close, placeholder: "Find a host or enter user@host")
-                .frame(height: 26).disabled(pending != nil)
-                .onChange(of: query) { text in selection = text.isEmpty ? current : nil; error = "" }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                PaletteSearch(query: $host, navigate: { delta in
+                    guard pending == nil, !items.isEmpty else { return }
+                    let index = items.firstIndex(of: target) ?? 0
+                    selection = items[(index + delta + items.count) % items.count]
+                }, run: { connect("switch", target: name) }, close: close, placeholder: "Find a host or enter user@host", focusTrigger: focusTick)
+                    .frame(height: 28).disabled(pending != nil)
+                    .onChange(of: query) { text in selection = text.isEmpty ? current : nil; error = "" }
+                if loadingList { GTSpinner(size: 13) }
+            }
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing:2) {
+                    LazyVStack(spacing: 3) {
                         if items.isEmpty {
                             Text("No matching hosts. Enter user@host without spaces to add a connection.")
-                                .foregroundStyle(.secondary).padding(10)
+                                .font(.system(size: 12))
+                                .foregroundColor(Color(nsColor: Chrome.secondary)).padding(10)
                         }
-                        ForEach(items,id:\.self) { item in row(item, selected:item == target) }
+                        ForEach(items, id: \.self) { item in row(item, selected: item == target) }
                     }
-                }.disabled(pending != nil)
-                    .onChange(of:target) { _ in
-                        proxy.scrollTo(target)
-                        user = ""; port = ""; durable = nil
-                        if pending == nil { error = "" }
-                    }
+                }
+                .onChange(of: target) { _ in
+                    proxy.scrollTo(target)
+                    user = ""; port = ""; durable = nil
+                    if pending == nil { error = "" }
+                }
             }
             if !listError.isEmpty {
                 HStack {
-                    Text(listError).lineLimit(2).help(listError).textSelection(.enabled).foregroundStyle(.orange)
+                    Text(listError).font(.system(size: 12)).lineLimit(2).help(listError).textSelection(.enabled).foregroundColor(.orange)
                     Spacer()
-                    Button("Retry") { refresh = UUID() }.disabled(pending != nil)
-                }.controlSize(.small)
+                    Button("Retry") { refresh = UUID() }.buttonStyle(.gtSecondaryCompact).disabled(pending != nil)
+                }
             }
             let detail = [error, status["error"] as? String ?? "", status["wsherror"] as? String ?? ""]
                 .first(where: { !$0.isEmpty }) ?? ""
-            if !detail.isEmpty { Text(detail).lineLimit(3).foregroundColor(.orange).textSelection(.enabled).help(detail) }
-            Divider()
-            if pending != nil {
-                HStack { ProgressView().controlSize(.small); Text(activity).lineLimit(1).truncationMode(.middle)
-                    Spacer(); Button("Cancel") { pending?.cancel() } }
-            } else if expanded { options }
-            else {
-                HStack {
-                    Text(canChangeConnection(ctx.meta) ? "↩   Use in this pane" : "↩   Open in a new pane")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("New Shell") { connect("term",target:target) }.disabled(target.isEmpty)
-                    Button("Options") { expanded = true }.disabled(target.isEmpty)
-                }.controlSize(.small)
+            if !detail.isEmpty {
+                Text(detail).font(.system(size: 12)).lineLimit(3).foregroundColor(.orange).textSelection(.enabled).help(detail)
             }
-        }.onAppear {
+            Color(nsColor: Chrome.subtleLine).frame(height: 1)
+            if pending != nil {
+                HStack(spacing: 8) {
+                    Text(elapsedSeconds >= 2 ? "\(activity) · \(elapsedSeconds)s" : activity)
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundColor(Color(nsColor: Chrome.secondary))
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Text("Esc to cancel")
+                        .font(.system(size: 11))
+                        .foregroundColor(Color(nsColor: Chrome.secondary))
+                    Button("Cancel") { pending?.cancel(); focusTick += 1 }.buttonStyle(.gtSecondaryCompact)
+                }
+                .transition(.opacity)
+            } else if expanded {
+                options
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            } else {
+                HStack(spacing: 6) {
+                    Text(canChangeConnection(ctx.meta) ? "↩  Use in this pane" : "↩  Open in a new pane")
+                        .font(.system(size: 11)).foregroundColor(Color(nsColor: Chrome.secondary))
+                    Spacer()
+                    Button("New Shell") { connect("term", target: target) }.buttonStyle(.gtSecondaryCompact).disabled(target.isEmpty)
+                    Button("Options") { withAnimation(.easeOut(duration: 0.16)) { expanded = true } }.buttonStyle(.gtSecondaryCompact).disabled(target.isEmpty)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.16), value: pending != nil)
+        .animation(.easeOut(duration: 0.16), value: expanded)
+        .task(id: pendingStarted) {
+            guard let start = pendingStarted else { elapsedSeconds = 0; return }
+            while !Task.isCancelled && pendingStarted == start {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, pendingStarted == start else { break }
+                elapsedSeconds = max(1, Int(Date().timeIntervalSince(start)))
+            }
+        }
+        .onChange(of: expanded) { isExpanded in if !isExpanded { focusTick += 1 } }
+        .onChange(of: pending == nil) { idle in if idle { focusTick += 1 } }
+        .onAppear {
             if selection == nil && query.isEmpty { selection = current }
             if current != "local", !hosts.contains(current) { hosts.append(current) }
             if let window = ctx.anchor?.window,
-               let page = ToolPanels.shared.surface(in:window)?.current, page.title == "SSH Connections" {
+               let page = ToolPanels.shared.surface(in: window)?.current, page.title == "SSH Connections" {
                 page.onEscape = {
-                    if let pending { pending.cancel(); return true }
-                    if expanded { expanded = false; return true }
+                    if let pending { pending.cancel(); focusTick += 1; return true }
+                    if expanded { expanded = false; focusTick += 1; return true }
                     return false
                 }
             }
@@ -339,10 +475,14 @@ struct Connections: View {
                 if let info = event["data"] as? ToolData { update(info) }
             }
         }.task(id: refresh) {
+            loadingList = true
             listError = ""
+            defer { loadingList = false }
             do {
                 let config = try await ctx.client.rpc("getfullconfig", NSNull()) as? ToolData
-                names = (config?["connections"] as? [String:ToolData] ?? [:]).mapValues(SSHDisplay.init)
+                let rawConns = config?["connections"] as? [String: ToolData] ?? [:]
+                configs = rawConns
+                names = rawConns.mapValues(SSHDisplay.init)
                 let list = try await ctx.client.rpc("connlist", NSNull()) as? [String] ?? []
                 hosts = Array(Set(list + hosts))
                 let statuses = try await ctx.client.rpc("connstatus", NSNull()) as? [ToolData] ?? []
@@ -381,9 +521,11 @@ struct Sessions: View {
     let ctx: ToolContext
     let close: () -> Void
     let all: Bool
+    var generation = UUID()
     @State private var rows = [NativeSession]()
     @State private var error = ""
-    @State private var pending: Task<Void,Never>?
+    @State private var pending: Task<Void, Never>?
+    @State private var pendingSessionID: String?
     @State private var loading = true
     @State private var refresh = UUID()
     @State private var subscriptions = [UUID]()
@@ -391,8 +533,9 @@ struct Sessions: View {
     private func act(_ row: NativeSession, command: String?) {
         guard pending == nil else { return }
         error = ""
+        pendingSessionID = row.id
         pending = Task {
-            defer { pending = nil; refresh = UUID() }
+            defer { pending = nil; pendingSessionID = nil; refresh = UUID() }
             do {
                 try Task.checkCancellation()
                 if let command {
@@ -429,37 +572,58 @@ struct Sessions: View {
             if !row.connected && !row.exited {
                 Text("Last known session · remote state unverified").foregroundStyle(.secondary).font(.caption)
             }
-            HStack {
-                Button(row.block.isEmpty ? "Attach" : "Open") { act(row, command:nil) }
-                if !row.connected && !row.exited {
-                    Button("Reconnect") { act(row, command:"jobcontrollerreconnectjob") }
+            HStack(spacing: 6) {
+                if pendingSessionID == row.id {
+                    HStack(spacing: 6) {
+                        GTSpinner(size: 12)
+                        Text("Working…").font(.system(size: 11.5)).foregroundColor(Color(nsColor: Chrome.accent))
+                    }
+                } else {
+                    Button(row.block.isEmpty ? "Attach" : "Open") { act(row, command: nil) }
+                        .buttonStyle(.gtPrimaryCompact)
+                    if !row.connected && !row.exited {
+                        Button("Reconnect") { act(row, command: "jobcontrollerreconnectjob") }
+                            .buttonStyle(.gtSecondaryCompact)
+                    }
                 }
                 Spacer(minLength: 0)
-                if !row.exited {
-                    Button {
-                        if confirmAction("End this shell?", row.host + "  " + row.command) { act(row, command:"jobcontrollerexitjob") }
-                    } label: { Image(systemName:"stop.circle") }
-                        .accessibilityLabel("End Session").help("End Session")
+                if !row.exited && pendingSessionID != row.id {
+                    GTIconButton(symbol: "stop.circle", label: "End Session") {
+                        if confirmAction("End this shell?", row.host + "  " + row.command) { act(row, command: "jobcontrollerexitjob") }
+                    }
                 }
-            }.controlSize(.small).disabled(pending != nil)
-        }.padding(10).background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: Chrome.raised)))
+            }.disabled(pending != nil && pendingSessionID != row.id)
+        }
+        .padding(11)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: all ? Chrome.panel : Chrome.raised)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(pendingSessionID == row.id ? Color(nsColor: Chrome.accent).opacity(0.45) : Color(nsColor: Chrome.line), lineWidth: 1))
+        .opacity(pendingSessionID != nil && pendingSessionID != row.id ? 0.55 : 1)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(all ? "All hosts" : "Durable sessions").fontWeight(.semibold)
+                Text(all ? "All hosts" : "Durable sessions")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(Color(nsColor: Chrome.text))
                 Spacer()
-                if loading || pending != nil { ProgressView().controlSize(.small) }
-                Button { error = ""; refresh = UUID() } label: { Image(systemName: "arrow.clockwise") }
-                    .help("Refresh sessions").accessibilityLabel("Refresh sessions").buttonStyle(.plain)
+                if loading || pending != nil { GTSpinner(size: 12) }
+                GTIconButton(symbol: "arrow.clockwise", label: "Refresh sessions") { error = ""; refresh = UUID() }
             }
-            if !error.isEmpty { Text(error).lineLimit(3).help(error).textSelection(.enabled).foregroundStyle(.orange) }
+            if !error.isEmpty {
+                Text(error).font(.system(size: 12)).lineLimit(3).help(error).textSelection(.enabled).foregroundColor(.orange)
+            }
             ScrollView {
-                LazyVStack(spacing: 7) {
-                    if rows.isEmpty && error.isEmpty && !loading {
+                LazyVStack(spacing: 8) {
+                    if loading && rows.isEmpty {
+                        GTSkeletonList(rows: 3, rowHeight: 54)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: all ? Chrome.panel : Chrome.raised)))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(nsColor: Chrome.line), lineWidth: 1))
+                    } else if rows.isEmpty && error.isEmpty {
                         Text(all || !ctx.host.isEmpty ? "No durable sessions yet" : "Durable sessions run on SSH hosts.")
-                            .foregroundStyle(.secondary).padding(.vertical, 18)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(Color(nsColor: Chrome.secondary)).padding(.vertical, 18)
                     }
                     ForEach(rows) { row in card(row) }
                 }
@@ -475,7 +639,7 @@ struct Sessions: View {
             subscriptions.forEach(ctx.client.removeObserver)
             subscriptions = []
         }
-        .task(id: refresh) {
+        .task(id: "\(refresh.uuidString)-\(generation.uuidString)") {
             loading = true
             defer { if !Task.isCancelled { loading = false } }
             do {

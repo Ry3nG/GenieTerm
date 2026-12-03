@@ -27,6 +27,8 @@ const (
 	ConfigKey_TermClear                  = "term:*"
 	ConfigKey_TermFontSize               = "term:fontsize"
 	ConfigKey_TermFontFamily             = "term:fontfamily"
+	ConfigKey_TermLineHeight             = "term:lineheight"
+	ConfigKey_TermLigatures              = "term:ligatures"
 	ConfigKey_TermPresentation           = "term:presentation"
 	ConfigKey_TermCommandComposer        = "term:commandcomposer"
 	ConfigKey_TermTheme                  = "term:theme"

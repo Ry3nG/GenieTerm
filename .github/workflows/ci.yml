@@ -17,330 +17,20 @@ on:
 permissions:
     contents: read
 
-# A new push to a PR supersedes the run before it; pushes to main always finish.
 concurrency:
     group: ci-${{ github.event.pull_request.number || github.ref }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
     NODE_VERSION: 22
-    # Every job installs with npm ci before invoking Task.
-    GENIETERM_DEPS_INSTALLED: "1"
+    RUSTUP_TOOLCHAIN: stable
 
 jobs:
-    v1-gate:
-        name: V1 gate
-        runs-on: ubuntu-latest
-        timeout-minutes: 40
-        if: github.event.pull_request.draft == false
-        permissions:
-            contents: read
-        steps:
-            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-              with:
-                  node-version: ${{ env.NODE_VERSION }}
-                  cache: npm
-                  cache-dependency-path: package-lock.json
-
-            - uses: ./.github/actions/setup-go
-              with:
-                  workload: test
-
-            - name: Force Git dependencies to HTTPS
-              run: |
-                  git config --global url.https://github.com/.insteadof ssh://git@github.com/
-                  git config --global url.https://github.com/.insteadof git@github.com:
-
-            - name: Install dependencies
-              run: node scripts/run-timed.mjs "Dependency installation" npm ci --no-audit --no-fund
-              env:
-                  GIT_ASKPASS: "echo"
-                  GIT_TERMINAL_PROMPT: "0"
-
-            # scripts/v1-gate.mjs is the single source of truth for the gate; the release preflight runs it too.
-            - name: Install interactive shells for integration tests
-              run: sudo apt-get update && sudo apt-get install -y zsh fish
-
-            - name: V1 gate
-              run: node scripts/v1-gate.mjs
-
-    linux-package:
-        name: Linux x64 package
-        runs-on: ubuntu-22.04
-        timeout-minutes: 90
-        if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-        steps:
-            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-              with:
-                  node-version: ${{ env.NODE_VERSION }}
-                  cache: npm
-                  cache-dependency-path: package-lock.json
-
-            - uses: ./.github/actions/setup-go
-              with:
-                  workload: package
-
-            - uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
-              with:
-                  version: 3.x
-                  repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-            - name: Install Zig (glibc 2.28 CGO toolchain)
-              uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-              with:
-                  version: 0.13.0
-
-            - name: Install Linux packaging and smoke dependencies
-              run: |
-                  sudo apt-get update
-                  sudo apt-get install -y xvfb xauth libfuse2 libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 libsecret-1-0 libgbm1 libasound2 libatspi2.0-0 libuuid1 xdg-utils desktop-file-utils
-
-            - name: Force Git dependencies to HTTPS
-              run: |
-                  git config --global url.https://github.com/.insteadof ssh://git@github.com/
-                  git config --global url.https://github.com/.insteadof git@github.com:
-
-            - name: Install dependencies
-              run: node scripts/run-timed.mjs "Dependency installation" npm ci --no-audit --no-fund
-              env:
-                  GIT_ASKPASS: "echo"
-                  GIT_TERMINAL_PROMPT: "0"
-
-            - name: Linux packaging verifier tests
-              run: npm test -- --run scripts/linux-package.test.mjs
-
-            - name: Build Linux AppImage and deb
-              run: task package -- --linux --x64 --publish never
-              env:
-                  NODE_OPTIONS: "--max-old-space-size=6144"
-                  GENIETERM_LINUX_TARGETS: AppImage,deb
-                  # gz instead of the release's single-threaded xz; CI only installs this deb
-                  GENIETERM_FAST_PACKAGE: "1"
-
-            - name: Verify Linux packages and update metadata
-              run: task package:verify -- make --require-arch x64
-
-            - name: Launch extracted AppImage (window smoke)
-              run: |
-                  VERSION="$(node -p "require('./package.json').version")"
-                  xvfb-run -a node scripts/verify-installed-app.mjs --window-smoke --linux-appimage "make/GenieTerm-linux-x64-${VERSION}.AppImage"
-
-            - name: Verify packaging left the checkout unchanged
-              run: |
-                  # setup-zig keeps its cache in the workspace; generated source changes must still fail.
-                  CHANGES="$(git status --porcelain --untracked-files=all -- . ':(exclude).zig-cache')"
-                  if [ -n "${CHANGES}" ]; then
-                    echo "::error::Packaging modified the checkout, so the artifacts would not match ${GITHUB_SHA}"
-                    echo "${CHANGES}"
-                    git diff --stat
-                    exit 1
-                  fi
-
-            - name: Upload Linux package artifacts
-              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-              with:
-                  name: genieterm-linux-x64
-                  if-no-files-found: error
-                  path: |
-                      make/*.AppImage
-                      make/*.deb
-                      make/*.blockmap
-                      make/*-linux*.yml
-
-    linux-deb-ubuntu-2404:
-        name: Linux deb on Ubuntu 24.04
-        needs: linux-package
-        # 24.04 restricts unprivileged user namespaces; the installed package must still run sandboxed
-        runs-on: ubuntu-24.04
-        timeout-minutes: 30
-        steps:
-            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-              with:
-                  node-version: ${{ env.NODE_VERSION }}
-                  cache: npm
-                  cache-dependency-path: package-lock.json
-
-            - name: Force Git dependencies to HTTPS
-              run: |
-                  git config --global url.https://github.com/.insteadof ssh://git@github.com/
-                  git config --global url.https://github.com/.insteadof git@github.com:
-
-            - name: Install dependencies
-              run: node scripts/run-timed.mjs "Dependency installation" npm ci --no-audit --no-fund
-              env:
-                  GIT_ASKPASS: "echo"
-                  GIT_TERMINAL_PROMPT: "0"
-
-            - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-              with:
-                  name: genieterm-linux-x64
-                  path: linux-x64
-
-            - name: Install the deb with apt
-              run: |
-                  sudo apt-get update
-                  sudo apt-get install -y xvfb xauth desktop-file-utils
-                  sudo apt-get install -y ./linux-x64/GenieTerm-linux-x64-*.deb
-
-            - name: Check the PATH link, desktop entry and AppArmor profile
-              run: |
-                  sysctl kernel.apparmor_restrict_unprivileged_userns || true
-                  test -x /opt/GenieTerm/genieterm
-                  test "$(readlink -f /usr/bin/genieterm)" = /opt/GenieTerm/genieterm
-                  VALIDATE="$(desktop-file-validate /usr/share/applications/genieterm.desktop 2>&1 || true)"
-                  if [ -n "${VALIDATE}" ]; then echo "${VALIDATE}"; exit 1; fi
-                  if [ -e /etc/apparmor.d/abi/4.0 ]; then
-                    test -f /etc/apparmor.d/genieterm
-                    sudo apparmor_parser --preprocess /etc/apparmor.d/genieterm > /dev/null
-                  fi
-
-            - name: Launch the installed app with the sandbox on
-              run: xvfb-run -a node scripts/verify-installed-app.mjs --window-smoke --linux-installed /opt/GenieTerm
-
-            - name: Remove the package and check cleanup
-              run: |
-                  sudo apt-get remove -y genieterm
-                  test ! -e /usr/bin/genieterm
-                  test ! -e /etc/apparmor.d/genieterm
-
-    windows-tests:
-        name: Windows tests
-        runs-on: windows-latest
-        timeout-minutes: 30
-        if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-        permissions:
-            contents: read
-        steps:
-            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-              with:
-                  node-version: ${{ env.NODE_VERSION }}
-                  cache: npm
-                  cache-dependency-path: package-lock.json
-
-            - uses: ./.github/actions/setup-go
-              with:
-                  workload: test
-
-            - name: Force Git dependencies to HTTPS
-              run: |
-                  git config --global url.https://github.com/.insteadof ssh://git@github.com/
-                  git config --global url.https://github.com/.insteadof git@github.com:
-
-            - name: Install dependencies
-              run: node scripts/run-timed.mjs "Dependency installation" npm ci --no-audit --no-fund
-              env:
-                  GIT_ASKPASS: "echo"
-                  GIT_TERMINAL_PROMPT: "0"
-
-            # Frontend shell parsing and path handling also differ on Windows, alongside Electron file transfers.
-            - name: Windows Vitest suite
-              run: npm test -- --run
-
-            - name: Install Zig for native SQLite tests
-              uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-              with:
-                  version: 0.13.0
-
-            - name: Windows Go test suite
-              run: go test ./...
-              env:
-                  CGO_ENABLED: "1"
-                  CC: "zig cc -target x86_64-windows-gnu"
-
-    windows-package:
-        name: Windows x64 package
-        runs-on: windows-latest
-        timeout-minutes: 60
-        # Like macOS, Windows packaging runs on pushes to main and manual runs, off the PR critical path.
-        # windows-tests covers PRs; the release workflow builds the distributable installer and zip.
-        if: github.event_name != 'pull_request'
-        permissions:
-            contents: read
-        steps:
-            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-              with:
-                  node-version: ${{ env.NODE_VERSION }}
-                  cache: npm
-                  cache-dependency-path: package-lock.json
-
-            - uses: ./.github/actions/setup-go
-              with:
-                  workload: package
-
-            - uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
-              with:
-                  version: 3.x
-                  repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-            # setup-zig v2 still declares node20 (there is no node24 release yet); the runner executes it on node24.
-            - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-              with:
-                  version: 0.13.0
-
-            - name: Force Git dependencies to HTTPS
-              run: |
-                  git config --global url.https://github.com/.insteadof ssh://git@github.com/
-                  git config --global url.https://github.com/.insteadof git@github.com:
-
-            - name: Install dependencies
-              run: node scripts/run-timed.mjs "Dependency installation" npm ci --no-audit --no-fund
-              env:
-                  GIT_ASKPASS: "echo"
-                  GIT_TERMINAL_PROMPT: "0"
-
-            # The installer is what the smoke installs; the release workflow builds the compressed installer
-            # and the zip.
-            - name: Build Windows x64 installer
-              run: task package -- --win nsis --x64
-              env:
-                  NODE_OPTIONS: "--max-old-space-size=6144"
-                  CSC_IDENTITY_AUTO_DISCOVERY: "false"
-                  # uncompressed installer; only the smoke installs it
-                  GENIETERM_FAST_PACKAGE: "1"
-
-            - name: Upload Windows package artifacts
-              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-              with:
-                  name: genieterm-windows-x64
-                  if-no-files-found: error
-                  path: |
-                      make/*.exe
-                      make/*.yml
-
-            - name: Verify Windows package and launch
-              run: node scripts/verify-windows-package.mjs make --no-zip --window-smoke --installer-smoke
-
-            - name: Verify packaging left the checkout unchanged
-              shell: bash
-              run: |
-                  # setup-zig keeps its cache in the workspace (.zig-cache), which is not part of the source.
-                  CHANGES="$(git status --porcelain --untracked-files=all -- . ':(exclude).zig-cache')"
-                  if [ -n "${CHANGES}" ]; then
-                    echo "::error::Packaging modified the checkout"
-                    echo "${CHANGES}"
-                    git diff --stat
-                    exit 1
-                  fi
-
-    # Runs on pushes to main and manual runs (not PRs) so macOS packaging breakage shows up before a release
-    # tag. The release workflow builds both architectures; the arm64 zip is enough to catch breakage here.
-    macos-package:
-        name: macOS arm64 package
+    macos:
+        name: macOS native build, tests & package
         runs-on: macos-latest
-        timeout-minutes: 60
-        if: github.event_name != 'pull_request'
-        permissions:
-            contents: read
+        timeout-minutes: 30
+        if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -352,57 +42,49 @@ jobs:
 
             - uses: ./.github/actions/setup-go
               with:
-                  workload: package
+                  workload: test
 
             - uses: arduino/setup-task@c0bc642852239c2689f73f4ea6459c29405f3c52 # v3.0.0
               with:
                   version: 3.x
                   repo-token: ${{ secrets.GITHUB_TOKEN }}
 
-            - name: Force Git dependencies to HTTPS
+            - run: rustup toolchain install stable --profile minimal
+
+            - name: Install native bundle dependencies
+              run: node scripts/run-timed.mjs "Dependency installation" npm ci --ignore-scripts --no-audit --no-fund
+
+            - name: Go test suite
+              run: node scripts/run-timed.mjs "Go tests" go test ./pkg/... ./cmd/...
+
+            - name: Check benchmark driver and capture probe
               run: |
-                  git config --global url.https://github.com/.insteadof ssh://git@github.com/
-                  git config --global url.https://github.com/.insteadof git@github.com:
+                  node --check native/tests/benchmark.mjs
+                  mkdir -p native/target
+                  xcrun swiftc -O -parse-as-library native/tests/pixels.swift -o native/target/pixels
 
-            - name: Install dependencies
-              run: node scripts/run-timed.mjs "Dependency installation" npm ci --no-audit --no-fund
-              env:
-                  GIT_ASKPASS: "echo"
-                  GIT_TERMINAL_PROMPT: "0"
-
-            - name: Build macOS arm64 package
-              run: task package -- --mac zip --arm64
-              env:
-                  NODE_OPTIONS: "--max-old-space-size=6144"
-
-            - name: Verify macOS package, signature, and update metadata
-              run: task package:verify -- make --require-arch arm64
-
-            - name: Launch packaged app (window smoke)
-              run: node scripts/verify-installed-app.mjs --window-smoke --upgrade-smoke make/mac-arm64/GenieTerm.app
-
-            - name: Record packaged performance samples
-              timeout-minutes: 15
+            - name: Build, test, package (.dmg + .zip) and verify GenieTerm
               run: |
-                  node scripts/perf-bench.mjs make/mac-arm64/GenieTerm.app --startup-runs 3 --out "$RUNNER_TEMP/genieterm-startup.json"
-                  node scripts/perf-bench.mjs make/mac-arm64/GenieTerm.app --runs 3 --busy-tabs 2 --out "$RUNNER_TEMP/genieterm-workloads.json"
-
-            - name: Upload performance evidence
-              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-              with:
-                  name: macos-performance
-                  retention-days: 30
-                  if-no-files-found: error
-                  path: |
-                      ${{ runner.temp }}/genieterm-startup.json
-                      ${{ runner.temp }}/genieterm-workloads.json
-
-            - name: Verify packaging left the checkout unchanged
-              run: |
-                  CHANGES="$(git status --porcelain --untracked-files=all)"
-                  if [ -n "${CHANGES}" ]; then
-                    echo "::error::Packaging modified the checkout"
-                    echo "${CHANGES}"
-                    git diff --stat
-                    exit 1
+                  set -euo pipefail
+                  task package
+                  if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
+                      git status --short
+                      echo "::error::Packaging modified the checkout"
+                      exit 1
                   fi
+
+            - name: Verify project page
+              run: |
+                  set -euo pipefail
+                  npx playwright install chromium
+                  npm run site:verify
+
+            - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              with:
+                  name: genieterm-macos-arm64
+                  retention-days: 14
+                  if-no-files-found: error
+                  compression-level: 0
+                  path: |
+                      native/target/GenieTerm-darwin-arm64-*.dmg
+                      native/target/GenieTerm-darwin-arm64-*.zip

@@ -205,6 +205,33 @@ func testToolNavigation(_ manager: WorkspaceManager, window: WorkspaceWindow, te
             throw WaveError("Command-W did not close the tool first.")
         }
     }
+    if ProcessInfo.processInfo.environment["GENIETERM_NATIVE_SCREENSHOTS"] != nil {
+        let startFrame = window.frame
+        let startAppearance = window.appearance
+        window.setFrame(NSRect(origin: startFrame.origin, size: NSSize(width: 1360, height: 840)), display: false)
+        try await manager.addBlock(["view": "host", "host:tab": "ports"], in: window)
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        try capture("ports-view")
+        if let pane = window.active?.focusedPane {
+            let ctx = ToolContext(client: manager.client, terminal: nil, block: pane.object, open: { _ in })
+            var def = ForwardDefinition(port: 8799)
+            def.address = "127.0.0.1"
+            panels.show("Forward Port", size: NSSize(width: 400, height: 420), fitContent: true, in: pane) { close in
+                ForwardEditor(ctx: ctx, host: "zrgong@gpu-5090-tailscale", initial: def, close: close)
+            }
+            try await Task.sleep(nanoseconds: 350_000_000)
+            try capture("ports-modal")
+            window.appearance = NSAppearance(named: .aqua)
+            try await Task.sleep(nanoseconds: 250_000_000)
+            try capture("ports-modal-light")
+            panels.dismiss(in: window)
+        }
+        window.appearance = startAppearance
+        try await manager.perform("close-block", in: window)
+        window.setFrame(startFrame, display: false)
+        window.host.layoutSubtreeIfNeeded()
+        try await Task.sleep(nanoseconds: 150_000_000)
+    }
     if let receipt = ProcessInfo.processInfo.environment["GENIETERM_TEST_FIX_ACK"] {
         let fm = FileManager.default
         let hold = receipt + ".hold", done = receipt + ".done"

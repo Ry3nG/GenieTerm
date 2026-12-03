@@ -1,7 +1,7 @@
 // Copyright 2026, GenieTerm. Apache-2.0.
-import { VDomView } from "@/app/view/vdom/vdom";
-import { VDomModel } from "@/app/view/vdom/vdom-model";
-import { adaptFromReactOrNativeKeyEvent } from "@/util/keyutil";
+import { VDomView } from "./web/vdom/vdom";
+import { VDomModel } from "./web/vdom/vdom-model";
+import { adaptFromReactOrNativeKeyEvent } from "./web/util/keyutil";
 import { atom } from "jotai";
 import { createRoot } from "react-dom/client";
 import { block, globalStore } from "./vdom-env";

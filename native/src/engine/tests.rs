@@ -204,3 +204,43 @@ fn replay_keeps_options_and_command_positions_across_chunk_boundaries() {
     engine.feed("ab中文xyz\r\nlast".as_bytes());
     assert_eq!(engine.search("中文X", -5, 2), vec![[-1, 0]]);
 }
+
+#[test]
+fn underline_styles_kitty_keyboard_titles_block_selection_and_clear_scrollback() {
+    let mut term = Engine::new(10, 4);
+    term.feed(b"\x1b]2;nvim src/main.rs\x07\x1b[4:3;58:2::255:85:85merr\x1b[0m\r\n");
+    term.feed(b"\x1b[>1u");
+    let json = serde_json::to_value(term.snapshot()).unwrap();
+    let run = &json["lines"][0][0];
+    assert_eq!(run["underline"], true);
+    assert_eq!(run["underlinestyle"], 3);
+    assert_eq!(run["underlinecolor"], 0xff5555);
+    assert_eq!(json["kittykeyboard"], 1);
+    assert_eq!(json["title"], "nvim src/main.rs");
+
+    term.feed(b"\x1b[<u");
+    assert_eq!(term.snapshot().kittykeyboard, 0);
+
+    // Wide cursor width when positioned on a CJK cell.
+    term.feed("中\x1b[2D".as_bytes());
+    assert!(term.snapshot().cursor.wide);
+
+    // Rectangular block selection across multiple rows.
+    term.reset(8, 4);
+    term.feed(b"123456\r\nabcdef\r\nABCDEF");
+    assert_eq!(term.text_block(0, 1, 2, 4), "234\nbcd\nBCD");
+
+    // Soft-wrapped logical line bounds for triple-click selection.
+    term.reset(4, 3);
+    term.feed(b"abcdef\r\nxy");
+    assert_eq!(term.wrapped_bounds(0), [0, 1]);
+    assert_eq!(term.wrapped_bounds(1), [0, 1]);
+    assert_eq!(term.wrapped_bounds(2), [2, 2]);
+
+    // Clear scrollback retains visible screen and drops scrollback history.
+    term.feed(&b"line\r\n".repeat(20));
+    assert!(term.snapshot().history > 0);
+    term.clear_scrollback();
+    assert_eq!(term.snapshot().history, 0);
+    assert_eq!(term.snapshot().offset, 0);
+}

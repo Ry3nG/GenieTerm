@@ -5,7 +5,10 @@
             "formatter": {
                 "external": {
                     "command": "./node_modules/.bin/prettier",
-                    "arguments": ["--stdin-filepath", "{buffer_path}"]
+                    "arguments": [
+                        "--stdin-filepath",
+                        "{buffer_path}"
+                    ]
                 }
             }
         },
@@ -13,7 +16,10 @@
             "formatter": {
                 "external": {
                     "command": "./node_modules/.bin/prettier",
-                    "arguments": ["--stdin-filepath", "{buffer_path}"]
+                    "arguments": [
+                        "--stdin-filepath",
+                        "{buffer_path}"
+                    ]
                 }
             }
         },
@@ -21,7 +27,10 @@
             "formatter": {
                 "external": {
                     "command": "./node_modules/.bin/prettier",
-                    "arguments": ["--stdin-filepath", "{buffer_path}"]
+                    "arguments": [
+                        "--stdin-filepath",
+                        "{buffer_path}"
+                    ]
                 }
             }
         },
@@ -29,15 +38,10 @@
             "formatter": {
                 "external": {
                     "command": "./node_modules/.bin/prettier",
-                    "arguments": ["--stdin-filepath", "{buffer_path}"]
-                }
-            }
-        },
-        "SCSS": {
-            "formatter": {
-                "external": {
-                    "command": "./node_modules/.bin/prettier",
-                    "arguments": ["--stdin-filepath", "{buffer_path}"]
+                    "arguments": [
+                        "--stdin-filepath",
+                        "{buffer_path}"
+                    ]
                 }
             }
         },
@@ -45,19 +49,11 @@
             "formatter": {
                 "external": {
                     "command": "./node_modules/.bin/prettier",
-                    "arguments": ["--stdin-filepath", "{buffer_path}"]
+                    "arguments": [
+                        "--stdin-filepath",
+                        "{buffer_path}"
+                    ]
                 }
-            }
-        }
-    },
-    "lsp": {
-        "eslint": {
-            "settings": {
-                "codeActionOnSave": {
-                    "rules": ["import/order"]
-                },
-                "nodePath": "./node_modules/.bin",
-                "language_ids": ["typescript", "javascript", "typescriptreact", "javascriptreact"]
             }
         }
     }

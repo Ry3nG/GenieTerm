@@ -70,32 +70,62 @@ struct WorkspaceWidget: Identifiable {
 struct WidgetRail: View {
     let widgets: [WorkspaceWidget]
     let run: (String, String) -> Void
+    @State private var hovered: String?
 
     var body: some View {
-        VStack(spacing: 4) {
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 5) {
-                    ForEach(widgets) { widget in
-                        Button { run("widget", widget.id) } label: {
-                            VStack(spacing: 4) {
-                                Image(systemName: widget.symbol).font(.system(size: 16)).foregroundColor(tint(widget.color))
-                                Text(widget.name).font(.system(size: 10)).lineLimit(1)
-                            }.frame(width: 48, height: 46).contentShape(Rectangle())
-                        }.buttonStyle(.plain).help(widget.name == widget.hint ? widget.name : widget.name + " · " + widget.hint)
+        HStack(spacing: 0) {
+            Color(nsColor: Chrome.subtleLine).frame(width: 1)
+            VStack(spacing: 4) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: 4) {
+                        ForEach(widgets) { widget in
+                            let hot = hovered == widget.id
+                            Button { run("widget", widget.id) } label: {
+                                VStack(spacing: 3) {
+                                    Image(systemName: widget.symbol)
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundColor(tint(widget.color, hot: hot))
+                                    Text(widget.name)
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundColor(Color(nsColor: hot ? Chrome.text : Chrome.secondary))
+                                        .lineLimit(1)
+                                }
+                                .frame(width: 46, height: 44)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(hot ? Color(nsColor: Chrome.hover) : .clear))
+                                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .help(widget.name == widget.hint ? widget.name : widget.name + " · " + widget.hint)
+                            .onHover { inside in
+                                if inside { hovered = widget.id } else if hovered == widget.id { hovered = nil }
+                            }
+                        }
                     }
+                    .padding(.vertical, 4)
                 }
+                GTIconButton(symbol: "gearshape", label: "Settings", size: 32, symbolSize: 13) {
+                    run("settings", "")
+                }
+                .padding(.bottom, 4)
             }
-            Button { run("settings", "") } label: {
-                Image(systemName: "gearshape").frame(width: 36, height: 30)
-            }.buttonStyle(.plain).accessibilityLabel("Settings").help("Settings")
+            .frame(maxWidth: .infinity)
         }
     }
 
-    private func tint(_ hex: String) -> Color {
+    private func tint(_ hex: String, hot: Bool) -> Color {
         guard hex.hasPrefix("#"), hex.count == 7, let rgb = Int(hex.dropFirst(), radix: 16) else {
-            return Color(nsColor: Chrome.secondary)
+            return Color(nsColor: hot ? Chrome.text : Chrome.secondary)
         }
-        return Color(red: Double(rgb >> 16)/255, green: Double((rgb >> 8) & 255)/255, blue: Double(rgb & 255)/255)
+        let r = Double(rgb >> 16) / 255
+        let g = Double((rgb >> 8) & 255) / 255
+        let b = Double(rgb & 255) / 255
+        // Ensure pale dark-mode hex colors remain legible in Light Mode.
+        let luma = 0.299 * r + 0.587 * g + 0.114 * b
+        if !Chrome.isDark(), luma > 0.72 {
+            return Color(red: r * 0.62, green: g * 0.62, blue: b * 0.62)
+        }
+        return Color(red: r, green: g, blue: b)
     }
 }
 

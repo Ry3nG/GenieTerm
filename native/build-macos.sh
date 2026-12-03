@@ -46,7 +46,9 @@ plutil -insert CFBundleShortVersionString -string "${version%%-*}" "$app/Content
 plutil -insert GenieTermVersion -string "$version" "$app/Contents/Info.plist"
 cp "docs/releases/v$version.md" "$app/Contents/Resources/ReleaseNotes.md"
 cp build/icon.icns "$app/Contents/Resources/GenieTerm.icns"
-cp frontend/app/asset/genieterm-logo-{black,white}.png "$app/Contents/Resources/"
+cp assets/logo/genieterm-logo-{black,white}.png "$app/Contents/Resources/"
+mkdir -p "$app/Contents/Resources/schema"
+cp schema/*.json "$app/Contents/Resources/schema/"
 cp LICENSE NOTICE ACKNOWLEDGEMENTS.md "$app/Contents/Resources/"
 node native/build-commands.mjs "$app/Contents/Resources"
 node native/build-vdom.mjs "$app/Contents/Resources"
@@ -70,8 +72,8 @@ for (const crate of packages.filter(crate => crate.source)) {
 JS
 cp "$helper" "$app/Contents/Helpers/genie"
 cp "$server" "$app/Contents/Helpers/wavesrv"
-codesign --force --sign - --identifier dev.ry3ng.genieterm.native.server "$app/Contents/Helpers/wavesrv"
-codesign --force --sign - --identifier dev.ry3ng.genieterm.native.helper "$app/Contents/Helpers/genie"
+codesign --force --sign - --identifier dev.ry3ng.genieterm.server "$app/Contents/Helpers/wavesrv"
+codesign --force --sign - --identifier dev.ry3ng.genieterm.helper "$app/Contents/Helpers/genie"
 # wavesrv looks up the target OS and architecture when installing a remote helper.
 bin="$app/Contents/Resources/bin"
 mkdir -p "$bin"

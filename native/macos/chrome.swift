@@ -2,14 +2,21 @@
 import AppKit
 
 enum Chrome {
-    static let canvas = pair(0x0B0C0F, 0xE9ECF1)
-    static let panel = pair(0x121215, 0xFAFAFB)
-    static let raised = pair(0x1E1F23, 0xFFFFFF)
-    static let hover = pair(0x2D2F35, 0xDEE4ED)
-    static let line = pair(0x35373E, 0xCDD3DD)
-    static let text = pair(0xECEEF3, 0x161D2B)
-    static let secondary = pair(0xA2A8B4, 0x555F71)
-    static let accent = pair(0x48A9FF, 0x1268BB)
+    static let canvas = pair(0x0B0C0F, 0xE7EBF1)
+    static let panel = pair(0x111216, 0xFFFFFF)
+    static let raised = pair(0x1A1B20, 0xF4F6FA)
+    static let control = pair(0x22242B, 0xEAEFF6)
+    static let hover = pair(0x2B2E38, 0xDCE3EE)
+    static let pressed = pair(0x353945, 0xCDD7E6)
+    static let line = pair(0x2F333E, 0xCFD6E2)
+    static let subtleLine = pair(0x23262F, 0xE3E8F0)
+    static let text = pair(0xF1F3F7, 0x151B26)
+    static let secondary = pair(0x949BA9, 0x5A6475)
+    static let accent = pair(0x3B9EFF, 0x0A68D8)
+
+    static func isDark(_ appearance: NSAppearance? = nil) -> Bool {
+        (appearance ?? NSApp.effectiveAppearance).bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
 
     private static func pair(_ dark: Int, _ light: Int) -> NSColor {
         NSColor(name: nil) { appearance in
@@ -50,8 +57,10 @@ enum Chrome {
 class ChromeButton: NSButton {
     var symbol: String { didSet { if symbol != oldValue { needsDisplay = true } } }
     var invoke: (() -> Void)?
-    var hot = false { didSet { needsDisplay = true } }
+    var hot = false { didSet { if oldValue != hot { needsDisplay = true } } }
+    var iconTint: NSColor? { didSet { needsDisplay = true } }
     private var hoverArea: NSTrackingArea?
+    private var keyObservers: [NSObjectProtocol] = []
     var symbolSize: CGFloat = 13
     var hovered: Bool {
         guard hot, let window, window.isKeyWindow else { return false }
@@ -70,6 +79,26 @@ class ChromeButton: NSButton {
         describe(label)
     }
     required init?(coder: NSCoder) { nil }
+    deinit { keyObservers.forEach(NotificationCenter.default.removeObserver) }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        keyObservers.forEach(NotificationCenter.default.removeObserver)
+        keyObservers = []
+        guard let window else { hot = false; return }
+        let center = NotificationCenter.default
+        keyObservers = [
+            center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.hot = false
+                    self?.needsDisplay = true
+                }
+            },
+            center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.needsDisplay = true }
+            }
+        ]
+    }
     func describe(_ label: String) {
         toolTip = label
         setAccessibilityLabel(label)
@@ -82,17 +111,20 @@ class ChromeButton: NSButton {
                                   owner: self, userInfo: nil)
         hoverArea = area
         addTrackingArea(area)
-        hot = window.map { visibleRect.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false
+        hot = window.map { $0.isKeyWindow && visibleRect.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false
     }
     override func mouseEntered(with event: NSEvent) { hot = true }
     override func mouseExited(with event: NSEvent) { hot = false }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
     override func draw(_ dirtyRect: NSRect) {
-        if hovered {
+        if isHighlighted {
+            Chrome.pressed.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        } else if hovered {
             Chrome.hover.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
         }
-        Chrome.symbol(symbol, hovered ? Chrome.text : Chrome.secondary,
-                      x: bounds.midX, y: bounds.midY, size: symbolSize)
+        let color = iconTint ?? (hovered || isHighlighted ? Chrome.text : Chrome.secondary)
+        Chrome.symbol(symbol, color, x: bounds.midX, y: bounds.midY, size: symbolSize)
     }
 }

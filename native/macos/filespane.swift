@@ -43,6 +43,7 @@ private final class RemoteFilePromise: NSFilePromiseProvider, NSFilePromiseProvi
 @MainActor
 private final class FileTable: NSTableView {
     weak var pane: NativeFilesView?
+    private var lastTypeSelect: TimeInterval = 0
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let index = row(at: convert(event.locationInWindow, from: nil))
@@ -53,12 +54,41 @@ private final class FileTable: NSTableView {
         return pane?.actionsMenu()
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if window?.firstResponder === self, modifiers == [.command], event.keyCode == 51 || event.keyCode == 117 {
+            pane?.removeSelection()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         switch event.keyCode {
-        case 36, 76: pane?.openSelection()
-        case 51, 117: pane?.removeSelection()
-        case 49: pane?.previewSelection()
-        default: super.keyDown(with: event)
+        case 36, 76:
+            if modifiers.isEmpty { pane?.openSelection() }
+            else { super.keyDown(with: event) }
+        case 51, 117:
+            if modifiers == [.command] { pane?.removeSelection() }
+            else { super.keyDown(with: event) }
+        case 49:
+            if modifiers.isEmpty {
+                if event.timestamp - lastTypeSelect <= 0.7 {
+                    super.keyDown(with: event)
+                } else if pane?.canPreviewSelection == true {
+                    pane?.previewSelection()
+                }
+            } else {
+                super.keyDown(with: event)
+            }
+        default:
+            if modifiers.intersection([.command, .control, .option]).isEmpty,
+               let chars = event.characters, !chars.isEmpty,
+               chars.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) && !($0.value >= 0xF700 && $0.value <= 0xF8FF) }) {
+                lastTypeSelect = event.timestamp
+            }
+            super.keyDown(with: event)
         }
     }
 
@@ -77,6 +107,8 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     private(set) var visible: [FileEntry] = []
     private(set) var editor: NSTextView?
     private(set) var advanced: AdvancedEditor?
+    var reviewingClose = false
+    private var reloadAfterCloseReview = false
     private var switchingEditor = false
     private var original: Data?
     private var pageIndex: Int64?
@@ -137,12 +169,15 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         super.init(client: client, block: block, settings: settings, open: open)
         backButton = addButton("chevron.left", "Back", #selector(back))
         nextButton = addButton("chevron.right", "Forward", #selector(forward))
-        addButton("arrow.up", "Enclosing folder", #selector(up))
+        backButton.toolTip = "Back (⌘←)"
+        nextButton.toolTip = "Forward (⌘→)"
+        addButton("arrow.up", "Enclosing folder", #selector(up)).toolTip = "Enclosing folder (⌘↑)"
         reloadButton = addButton("arrow.clockwise", "Reload", #selector(reload))
         toolbar.addArrangedSubview(address)
         address.placeholderString = "Path or genie://connection/path"
         address.action = #selector(go)
         toggleButton = addButton("eye", "Switch preview and editor", #selector(togglePreview))
+        toggleButton.toolTip = "Switch preview and editor (⌘E)"
         saveButton = addButton("square.and.arrow.down", "Save", #selector(saveDocument(_:)))
         moreButton = addButton("ellipsis.circle", "File actions", #selector(more))
         progress.style = .bar
@@ -205,6 +240,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
             column.minWidth = name == "Name" ? 120 : 64
             column.resizingMask = name == "Name" ? [.userResizingMask, .autoresizingMask] : [.userResizingMask]
             column.sortDescriptorPrototype = NSSortDescriptor(key: name, ascending: true)
+            if name == "Size" { column.headerCell.alignment = .right }
             table.addTableColumn(column)
         }
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
@@ -248,10 +284,12 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     @objc private func up() { navigate(location.parent) }
     @objc private func retryNavigation() { retryOpen?() }
     @objc private func reload() {
+        guard !reviewingClose else { return }
         guard let reading else { navigate(location, edit: cursor < 0 ? requestedEdit : editing); return }
         reading.cancel()
         self.reading = nil
         editor?.isEditable = editing
+        advanced?.setReadOnly(!editing)
         address.stringValue = location.display
         updateButtons()
         if transfer == nil { message("Opening cancelled") }
@@ -259,14 +297,44 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     @objc private func togglePreview() { navigate(location, edit: !editing) }
 
     func navigate(_ target: FileLocation, edit: Bool? = nil, index: Int? = nil, persist: Bool = true) {
-        if advanced != nil, !saving, !switchingEditor {
+        guard !disposed, !reviewingClose else { return }
+        if let monaco = advanced {
+            if saving || mutating || switchingEditor {
+                message("Wait for the current file operation to finish.")
+                address.stringValue = location.display
+                return
+            }
             Task {
-                if await switchEditor(advanced: false) { navigate(target, edit: edit, index: index, persist: persist) }
+                do {
+                    _ = try await monaco.snapshot(freeze: true)
+                    guard !disposed, !reviewingClose, self.advanced === monaco else { return }
+                    dirty = current == nil || Data(monaco.text.utf8) != original
+                    performNavigate(target, edit: edit, index: index, persist: persist)
+                } catch {
+                    guard !disposed, !reviewingClose, self.advanced === monaco else { return }
+                    monaco.setReadOnly(!editing)
+                    address.stringValue = location.display
+                    message(error.localizedDescription, error: true)
+                }
             }
             return
         }
-        guard !disposed, mayLeaveEditor() else { address.stringValue = location.display; return }
+        performNavigate(target, edit: edit, index: index, persist: persist)
+    }
+
+    private func performNavigate(_ target: FileLocation, edit: Bool? = nil, index: Int? = nil, persist: Bool = true) {
+        guard !disposed, !reviewingClose, mayLeaveEditor(onSaved: { [weak self] in
+            self?.performNavigate(target, edit: edit, index: index, persist: persist)
+        }) else {
+            address.stringValue = location.display
+            return
+        }
         retryOpen = nil
+        if transfer == nil {
+            transferButton.isHidden = true
+            remaining = []
+            transferTarget = nil
+        }
         cancelSearch()
         let edit = edit ?? (codeEditor ? true : nil)
         reading?.cancel()
@@ -274,6 +342,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         if transfer == nil { message("Opening " + target.name + "…") }
         // Prevent a keystroke arriving during asynchronous navigation from being discarded.
         editor?.isEditable = false
+        advanced?.setReadOnly(true)
         reading = Task { [weak self] in
             guard let self else { return }
             do {
@@ -285,7 +354,9 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
                 let list = entry.directory ? try await self.store.list(entry.location) : []
                 var bytes: Data?
                 let tabular = (entry.location.path as NSString).pathExtension.lowercased() == "csv"
-                let previewLimit = edit == true || tabular ? NativeFileStore.editLimit : 2 * 1024 * 1024
+                let position = self.cursor < 0 && target == Self.path(in: self.meta) ? self.meta["file:position"] as? String : nil
+                let sourcePosition = position.flatMap { $0.isEmpty ? nil : $0 }
+                let previewLimit = edit == true || tabular || sourcePosition != nil ? NativeFileStore.editLimit : 2 * 1024 * 1024
                 var page: String?
                 if !entry.directory && entry.size > previewLimit {
                     page = try await self.store.page(entry, index: 0)
@@ -300,11 +371,13 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
                 let formatted = ["md", "markdown", "csv", "svg", "html"].contains(ext)
                 let editText = (edit ?? !formatted) && !entry.readOnly
                 let needsPreview = !entry.directory && page == nil &&
-                    (text == nil || (!editText && ["svg", "html"].contains(ext)))
+                    (text == nil || (sourcePosition == nil && !editText && ["svg", "html"].contains(ext)))
                 let preview = needsPreview ? try self.makePreview(entry, bytes: bytes) : nil
                 let previous = self.location
                 let focused = self.hasFocus
                 self.endPreview()
+                self.advanced?.dispose()
+                self.advanced = nil
                 self.editor = nil
                 self.original = nil
                 self.pageIndex = nil
@@ -342,22 +415,36 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
                 } else if let text {
                     self.original = bytes
                     self.editing = editText
-                    if !self.editing && tabular {
+                    if sourcePosition == nil && !self.editing && tabular {
                         if let table = NativeCSVView(text: text) { self.show(table) }
                         else { self.showText(text, markdown: false) }
                     } else {
-                        self.showText(text, markdown: !self.editing && ["md", "markdown"].contains(ext))
+                        self.showText(text, markdown: sourcePosition == nil && !self.editing && ["md", "markdown"].contains(ext))
                     }
                 }
-                if persist { self.record(["file": self.location.path, "connection": self.location.connection, "edit": self.editing]) }
+                if persist {
+                    var changes: ToolData = ["file": self.location.path, "connection": self.location.connection, "edit": self.editing]
+                    if let position = self.meta["file:position"] as? String, !position.isEmpty { changes["file:position"] = "" }
+                    self.record(changes)
+                }
                 self.reading = nil
                 self.updateButtons()
                 self.describe()
                 if focused { self.focus() }
+                if let sourcePosition, let editor = self.editor {
+                    if let offset = FileText.sourceOffset(sourcePosition, in: editor.string as NSString) {
+                        let range = NSRange(location: offset, length: 0)
+                        editor.setSelectedRange(range)
+                        editor.scrollRangeToVisible(range)
+                    } else {
+                        self.message("Source line " + sourcePosition + " is outside the displayed text.")
+                    }
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 self.reading = nil
                 self.editor?.isEditable = self.editing
+                self.advanced?.setReadOnly(!self.editing)
                 self.address.stringValue = self.location.display
                 self.retryOpen = { [weak self] in self?.navigate(target, edit: edit, index: index, persist: persist) }
                 self.retryButton.toolTip = "Retry opening " + target.display
@@ -420,9 +507,10 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if pageIndex != nil && hasFocus {
-            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            let key = event.charactersIgnoringModifiers?.lowercased()
+        guard hasFocus else { return super.performKeyEquivalent(with: event) }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if pageIndex != nil {
             if key == "f", modifiers == [.command] {
                 showPageSearch()
                 return true
@@ -433,6 +521,30 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
                     searchPages(bar.field.stringValue, backwards: modifiers.contains(.shift))
                 } else { showPageSearch() }
                 return true
+            }
+        }
+        if modifiers == [.command] {
+            let enteringText = editing || (window?.firstResponder as? NSTextView)?.isEditable == true
+            if !enteringText {
+                switch event.keyCode {
+                case 123: back(); return true
+                case 124: forward(); return true
+                case 126: up(); return true
+                default: break
+                }
+            }
+            switch key {
+            case "[": back(); return true
+            case "]": forward(); return true
+            case "o":
+                if location.local { chooseFile() }
+                else { window?.makeFirstResponder(address); address.selectText(nil) }
+                return true
+            case "e" where !toggleButton.isHidden && reading == nil:
+                togglePreview()
+                return true
+            case "r": reload(); return true
+            default: break
             }
         }
         return super.performKeyEquivalent(with: event)
@@ -543,19 +655,47 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         if cell.textField == nil {
             cell.identifier = key
             let label = NSTextField(labelWithString: "")
-            label.font = .systemFont(ofSize: NSFont.systemFontSize)
+            label.translatesAutoresizingMaskIntoConstraints = false
             label.lineBreakMode = .byTruncatingMiddle
-            label.autoresizingMask = [.width]
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             cell.addSubview(label)
             cell.textField = label
-            if key.rawValue == "Name" {
-                let icon = NSImageView(frame: NSRect(x: 2, y: 4, width: 17, height: 16))
+            switch key.rawValue {
+            case "Name":
+                label.font = .systemFont(ofSize: NSFont.systemFontSize)
+                let icon = NSImageView()
+                icon.translatesAutoresizingMaskIntoConstraints = false
+                icon.imageScaling = .scaleProportionallyDown
                 cell.addSubview(icon)
                 cell.imageView = icon
+                NSLayoutConstraint.activate([
+                    icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                    icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                    icon.widthAnchor.constraint(equalToConstant: 16),
+                    icon.heightAnchor.constraint(equalToConstant: 16),
+                    label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+                    label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+                    label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                ])
+            case "Size":
+                label.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize - 1, weight: .regular)
+                label.alignment = .right
+                label.textColor = .secondaryLabelColor
+                NSLayoutConstraint.activate([
+                    label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                    label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+                    label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                ])
+            default:
+                label.font = .systemFont(ofSize: NSFont.systemFontSize - 1)
+                label.textColor = .secondaryLabelColor
+                NSLayoutConstraint.activate([
+                    label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                    label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+                    label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                ])
             }
         }
-        let left: CGFloat = cell.imageView == nil ? 2 : 24
-        cell.textField?.frame = NSRect(x: left, y: 3, width: max(1, cell.bounds.width - left - 4), height: 18)
         switch key.rawValue {
         case "Size": cell.textField?.stringValue = item.directory ? "—" : Self.bytes(item.size)
         case "Modified": cell.textField?.stringValue = item.modified.map(Self.stamp.string) ?? "—"
@@ -613,7 +753,15 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         view.isHorizontallyResizable = !wrap
         view.enclosingScrollView?.hasHorizontalScroller = !wrap
         view.textContainer?.widthTracksTextView = wrap
-        if !wrap {
+        if wrap {
+            if let width = view.enclosingScrollView?.contentSize.width, width > 0 {
+                view.frame.size.width = width
+                view.textContainer?.containerSize = NSSize(
+                    width: max(1, width - view.textContainerInset.width * 2),
+                    height: .greatestFiniteMagnitude
+                )
+            }
+        } else {
             view.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         }
     }
@@ -632,8 +780,27 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         var file = entry.location.url
         if !entry.location.local {
             guard let bytes else {
-                let button = NSButton(title: "Download \(Self.bytes(entry.size)) to preview…", target: self, action: #selector(download))
-                return (NSStackView(views: [button]), nil)
+                let sizeText = Self.bytes(entry.size)
+                let empty = NSHostingView(rootView: VStack(spacing: 10) {
+                    Image(systemName: "arrow.down.doc")
+                        .font(.system(size: 32, weight: .light))
+                        .foregroundColor(Color(nsColor: Chrome.secondary))
+                    Text(entry.location.name)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(Color(nsColor: Chrome.text))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("\(sizeText)  ·  File exceeds remote preview limit")
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(nsColor: Chrome.secondary))
+                    Button("Download \(sizeText)…") { [weak self] in self?.download() }
+                        .buttonStyle(.gtPrimary)
+                        .padding(.top, 4)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity))
+                if #available(macOS 13, *) { empty.sizingOptions = [] }
+                return (empty, nil)
             }
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -670,7 +837,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
 
     @discardableResult
     func switchEditor(advanced enable: Bool) async -> Bool {
-        guard !disposed, editing, !switchingEditor, !saving, reading == nil else { return false }
+        guard !disposed, !reviewingClose, editing, !switchingEditor, !saving, reading == nil else { return false }
         guard editor?.hasMarkedText() != true else { message("Finish composing text and try again."); return false }
         if enable == (advanced != nil) { return true }
         switchingEditor = true
@@ -722,30 +889,32 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         view.dispose()
         advanced = nil
         showText(text, markdown: false)
+        if reviewingClose { editor?.isEditable = false }
         dirty = current == nil || Data(text.utf8) != original
     }
 
     @objc func saveDocument(_ sender: Any?) {
-        guard editing, !saving, reading == nil else { return }
+        guard editing, !reviewingClose, !saving, reading == nil else { return }
         Task { await save() }
     }
 
-    func save() async {
-        guard !disposed, !switchingEditor, !saving, reading == nil, dirty || advanced != nil, editing else { return }
+    @discardableResult
+    func save() async -> Bool {
+        guard !disposed, !switchingEditor, !saving, reading == nil, dirty || advanced != nil, editing else { return false }
         saving = true
         updateButtons()
         defer { saving = false; updateButtons() }
         do {
             if let advanced {
                 _ = try await advanced.snapshot()
-                guard !disposed, self.advanced === advanced else { return }
+                guard !disposed, self.advanced === advanced else { return false }
             }
-            guard let text = draft else { return }
+            guard let text = draft else { return false }
             let bytes = Data(text.utf8)
-            if current != nil && original == bytes { dirty = false; describe(); return }
+            if current != nil && original == bytes { dirty = false; describe(); return true }
             dirty = true
             if location.local && location.parent.url.standardizedFileURL.path == client.configDirectory.standardizedFileURL.path
-                && ["settings.json", "connections.json", "termthemes.json"].contains(location.name) {
+                && ["settings.json", "connections.json", "termthemes.json", "widgets.json"].contains(location.name) {
                 guard (try? JSONSerialization.jsonObject(with: bytes)) is [String: Any] else {
                     throw FileProblem("Enter a valid JSON object before saving the configuration.")
                 }
@@ -755,7 +924,7 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
             } catch is FileConflict {
                 let alert = NSAlert()
                 alert.messageText = "“\(location.name)” changed outside GenieTerm."
-                alert.addButton(withTitle: "Keep Editing")
+                alert.addButton(withTitle: "Keep Editing").keyEquivalent = "\u{1b}"
                 alert.addButton(withTitle: "Reload")
                 alert.addButton(withTitle: "Overwrite")
                 switch alert.runModal() {
@@ -765,43 +934,57 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
                     if let advanced { restoreEditor(advanced) }
                     dirty = false
                     saving = false
-                    navigate(location, edit: true)
-                    return
-                default: return
+                    if reviewingClose { reloadAfterCloseReview = true }
+                    else { navigate(location, edit: true) }
+                    return false
+                default: return false
                 }
             }
             original = bytes
             current = try await store.stat(location)
             dirty = draft.map { Data($0.utf8) } != bytes
             describe()
+            return !dirty
         } catch {
             message("Save failed. " + error.localizedDescription, error: true)
+            return false
         }
     }
 
-    private func mayLeaveEditor() -> Bool {
-        if saving || mutating || switchingEditor { message("Wait for the current file operation to finish."); return false }
-        if editor?.hasMarkedText() == true { message("Finish composing text and try again."); return false }
-        // canClose is synchronous. A WebKit edit notification may still be in
-        // flight, so always request a decision before closing an advanced editor.
-        if advanced == nil {
-            if !dirty { return true }
-            if current != nil, let editor, Data(editor.string.utf8) == original { dirty = false; return true }
+    private func leaveDecision() -> NSApplication.ModalResponse {
+        if saving || mutating || switchingEditor {
+            message("Wait for the current file operation to finish.")
+            return .alertSecondButtonReturn
         }
+        if editor?.hasMarkedText() == true {
+            message("Finish composing text and try again.")
+            return .alertSecondButtonReturn
+        }
+        if !dirty { return .alertThirdButtonReturn }
+        if advanced == nil, current != nil, let editor, Data(editor.string.utf8) == original { dirty = false; return .alertThirdButtonReturn }
         let alert = NSAlert()
         alert.messageText = "Save changes to “\(location.name)”?"
         alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Keep Editing")
+        alert.addButton(withTitle: "Keep Editing").keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: "Discard Changes")
-        switch alert.runModal() {
+        return alert.runModal()
+    }
+
+    private func mayLeaveEditor(onSaved: @escaping () -> Void) -> Bool {
+        switch leaveDecision() {
         case .alertFirstButtonReturn:
             Task {
-                if advanced != nil, !(await switchEditor(advanced: false)) { return }
-                await save()
+                if await save() { onSaved() }
+                else {
+                    advanced?.setReadOnly(!editing)
+                    address.stringValue = location.display
+                }
             }
             return false
         case .alertThirdButtonReturn: return true
-        default: return false
+        default:
+            advanced?.setReadOnly(!editing)
+            return false
         }
     }
 
@@ -811,8 +994,47 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
         else if let editor { window?.makeFirstResponder(editor) }
         else { super.focus() }
     }
-    override func canClose() -> Bool {
-        guard mayLeaveEditor() else { return false }
+    func endCloseReview() {
+        reviewingClose = false
+        guard !disposed, reading == nil else { return }
+        if reloadAfterCloseReview {
+            reloadAfterCloseReview = false
+            navigate(location, edit: cursor < 0 ? requestedEdit : editing)
+            return
+        }
+        editor?.isEditable = editing
+        advanced?.setReadOnly(!editing)
+    }
+
+    override func canClose(_ review: CloseReview) async -> Bool {
+        guard !saving, !mutating, !switchingEditor, review.hold(self) else { return false }
+        if let reading {
+            // A slow SSH read must not hold the window open. Its cancellation checks
+            // keep it from replacing the visible draft after the close decision.
+            reading.cancel()
+            self.reading = nil
+            address.stringValue = location.display
+            updateButtons()
+            if current == nil, editor == nil, advanced == nil { reloadAfterCloseReview = true }
+        }
+        if let advanced {
+            do {
+                _ = try await advanced.snapshot(freeze: true)
+                guard !disposed, self.advanced === advanced else { return false }
+                dirty = current == nil || Data(advanced.text.utf8) != original
+            } catch {
+                message(error.localizedDescription, error: true)
+                return false
+            }
+        } else if editor?.hasMarkedText() != true {
+            editor?.isEditable = false
+        }
+        switch leaveDecision() {
+        case .alertFirstButtonReturn:
+            guard await save() else { return false }
+        case .alertThirdButtonReturn: break
+        default: return false
+        }
         if transfer != nil {
             let alert = NSAlert()
             alert.messageText = "Cancel this file transfer and close?"
@@ -835,18 +1057,27 @@ final class NativeFilesView: NativeToolView, NSTableViewDataSource, NSTableViewD
     }
     override func updateBlock(_ block: [String: Any]) {
         let next = block["meta"] as? [String: Any] ?? [:]
-        let changed = Self.path(in: meta) != Self.path(in: next) || meta["edit"] as? Bool != next["edit"] as? Bool
+        let stale = isStaleRecord(next)
+        let changed = !stale && (Self.path(in: meta) != Self.path(in: next) || meta["edit"] as? Bool != next["edit"] as? Bool)
+        let oldFontSize = meta["editor:fontsize"] as? Double ?? settings["editor:fontsize"] as? Double ?? 13
         let values = WorkspaceManager.settings
         if values["preview:showhiddenfiles"] as? Bool != settings["preview:showhiddenfiles"] as? Bool {
             showHidden = values["preview:showhiddenfiles"] as? Bool ?? true
             filterRows()
             describe()
         }
-        meta = next
+        if !stale { meta = next }
         let sortChanged = settings["preview:defaultsort"] as? String != values["preview:defaultsort"] as? String
         settings = values
         if sortChanged { applyDefaultSort() }
-        if let editor, editing { styleEditor(editor, markdown: false) }
+        let newFontSize = meta["editor:fontsize"] as? Double ?? settings["editor:fontsize"] as? Double ?? 13
+        if let editor, !editor.isRichText {
+            styleEditor(editor, markdown: false)
+        } else if !changed, content.subviews.first is MarkdownPreview, oldFontSize != newFontSize,
+                  let original, let text = NativeFileStore.utf8Text(original) {
+            endPreview()
+            showText(text, markdown: true)
+        }
         advanced?.configure(editorSettings)
         if changed { navigate(Self.path(in: next), edit: requestedEdit, persist: false) }
     }
@@ -909,7 +1140,7 @@ extension NativeFilesView {
         let source = location
         let actions = actionsMenu().items
         let title = items.count > 1 ? "\(items.count) items" : (items.first?.location.display ?? source.display)
-        ToolPanels.shared.show("File Actions", size: NSSize(width: 380, height: CGFloat(min(630, 108 + actions.count * 33))), in: self) { close in
+        ToolPanels.shared.show("File Actions", size: NSSize(width: 380, height: CGFloat(min(630, 128 + actions.count * 33))), in: self) { close in
             FileActionList(title: title, actions: actions) { item in
                 guard let action = item.action, !self.disposed, self.location == source, self.selected == items else {
                     close()
@@ -966,7 +1197,10 @@ extension NativeFilesView {
     }
     @objc private func openNew() { for item in selected { openBlock(item.location.block()) } }
     @objc private func editSelection() { if let item = selected.first { navigate(item.location, edit: true) } }
-    func previewSelection() { if let item = selected.first { navigate(item.location, edit: false) } }
+    var canPreviewSelection: Bool { selected.count == 1 && !selected[0].directory }
+    func previewSelection() {
+        if selected.count == 1, let item = selected.first, !item.directory { navigate(item.location, edit: false) }
+    }
     @objc private func reveal() { NSWorkspace.shared.activateFileViewerSelecting(selected.map { $0.location.url }) }
     @objc private func openExternal() { for item in selected where item.location.local { NSWorkspace.shared.open(item.location.url) } }
     @objc private func openTerminal() {
@@ -977,7 +1211,10 @@ extension NativeFilesView {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         if location.local { panel.directoryURL = folder.url }
-        if panel.runModal() == .OK, let url = panel.url { navigate(FileLocation(url.path)) }
+        guard let window else { return }
+        panel.beginSheetModal(for: window) { [weak self] response in
+            if response == .OK, let url = panel.url { self?.navigate(FileLocation(url.path)) }
+        }
     }
 
     private func ask(_ title: String, value: String = "", placeholder: String = "Name", action: String,
@@ -991,17 +1228,25 @@ extension NativeFilesView {
         }
     }
 
-    private func changeFolder(_ change: @escaping () async throws -> FileLocation?) {
-        guard !mutating, transfer == nil, reading == nil, current?.directory == true else { return }
+    private func changeFolder(_ statusText: String, _ change: @escaping () async throws -> FileLocation?) {
+        guard !reviewingClose, !mutating, transfer == nil, reading == nil, current?.directory == true else { return }
+        let source = location
         mutating = true
+        message(statusText)
         Task {
             do {
-                let target = try await change()
-                mutating = false
-                navigate(target ?? location, edit: target != nil, persist: target != nil)
+                let target: FileLocation? = try await {
+                    defer { mutating = false }
+                    return try await change()
+                }()
+                guard !disposed, self.location == source else { return }
+                navigate(target ?? source, edit: target != nil, persist: target != nil)
             } catch {
-                mutating = false
-                if let list = try? await store.list(location) { entries = list; filterRows() }
+                guard !disposed else { return }
+                if self.location == source, let list = try? await store.list(source), self.location == source, !disposed {
+                    entries = list
+                    filterRows()
+                }
                 message(error.localizedDescription, error: true)
             }
         }
@@ -1013,7 +1258,7 @@ extension NativeFilesView {
         ask(directory ? "New Folder" : "New File", action: "Create") { name, close in
             let file = try self.location.child(name)
             close()
-            self.changeFolder {
+            self.changeFolder(directory ? "Creating folder “\(name)”…" : "Creating file “\(name)”…") {
                 try await self.store.create(file, directory: directory)
                 return directory ? nil : file
             }
@@ -1026,7 +1271,7 @@ extension NativeFilesView {
             let destination = try source.parent.child(name)
             close()
             guard destination != source else { return }
-            self.changeFolder {
+            self.changeFolder("Renaming “\(source.name)”…") {
                 try await self.store.rename(source, to: destination)
                 return nil
             }
@@ -1043,7 +1288,8 @@ extension NativeFilesView {
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: location.local ? "Move to Trash" : "Delete")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
-        changeFolder {
+        let statusText = location.local ? "Moving \(description) to Trash…" : "Deleting \(description)…"
+        changeFolder(statusText) {
             for item in items { try await self.store.delete(item.location) }
             return nil
         }
@@ -1127,7 +1373,7 @@ extension NativeFilesView {
     }
 
     func enqueue(_ sources: [FileLocation], to folder: FileLocation) {
-        guard !disposed, !sources.isEmpty, transfer == nil, !mutating else { return }
+        guard !disposed, !reviewingClose, !sources.isEmpty, transfer == nil, !mutating else { return }
         remaining = sources[...]
         transferTarget = folder
         total = sources.count
@@ -1260,6 +1506,10 @@ private struct FileActionList: View {
     let actions: [NSMenuItem]
     let perform: (NSMenuItem) -> Void
     @State private var hover: Int?
+    @State private var selected: Int?
+    @State private var monitor: Any?
+    @State private var token = UUID()
+    private static var activeToken: UUID?
 
     // Reuse the right-click menu's availability rules and selectors.
     private static let icons = [
@@ -1272,32 +1522,111 @@ private struct FileActionList: View {
         "upload": "square.and.arrow.up", "openTerminal": "terminal", "toggleHidden": "eye", "chooseFile": "folder",
     ]
 
+    private var enabledIndices: [Int] {
+        actions.indices.filter { actions[$0].action != nil && actions[$0].isEnabled }
+    }
+
+    private func moveSelection(_ delta: Int) {
+        let enabled = enabledIndices
+        guard !enabled.isEmpty else { return }
+        if let current = selected, let pos = enabled.firstIndex(of: current) {
+            selected = enabled[(pos + delta + enabled.count) % enabled.count]
+        } else {
+            selected = delta > 0 ? enabled.first : enabled.last
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(title)
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(actions.indices, id: \.self) { i in
-                        let item = actions[i]
-                        if let action = item.action {
-                            Button { perform(item) } label: {
-                                HStack(spacing: 9) {
-                                    let key = NSStringFromSelector(action)
-                                    Image(systemName: Self.icons[key] ?? "doc")
-                                        .foregroundColor(key == "removeSelection" ? .red : Color(nsColor: Chrome.secondary))
-                                        .frame(width: 16)
-                                    Text(item.title).lineLimit(1)
-                                    Spacer(minLength: 0)
-                                }.padding(.horizontal, 9).frame(height: 30)
-                                    .background(RoundedRectangle(cornerRadius: 6)
-                                        .fill(hover == i ? Color(nsColor: Chrome.hover) : .clear))
+            Text(title)
+                .font(.callout)
+                .foregroundColor(Color(nsColor: Chrome.secondary))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(title)
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(spacing: 1) {
+                        ForEach(actions.indices, id: \.self) { i in
+                            let item = actions[i]
+                            if let action = item.action {
+                                let key = NSStringFromSelector(action)
+                                let isDestructive = key == "removeSelection"
+                                let fill: Color = !item.isEnabled ? .clear
+                                    : selected == i ? Color(nsColor: Chrome.accent).opacity(0.16)
+                                    : (hover == i ? Color(nsColor: Chrome.hover) : .clear)
+                                Button { perform(item) } label: {
+                                    HStack(spacing: 9) {
+                                        Image(systemName: Self.icons[key] ?? "doc")
+                                            .foregroundColor(isDestructive ? .red : Color(nsColor: Chrome.secondary))
+                                            .frame(width: 16)
+                                        Text(item.title)
+                                            .foregroundColor(isDestructive ? .red : Color(nsColor: Chrome.text))
+                                            .lineLimit(1)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .opacity(item.isEnabled ? 1 : 0.4)
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 30)
+                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(fill))
                                     .contentShape(Rectangle())
-                            }.buttonStyle(.plain).disabled(!item.isEnabled)
-                                .onHover { if $0 { hover = i } else if hover == i { hover = nil } }
-                        } else if item.isSeparatorItem { Divider().padding(.vertical, 5) }
+                                }
+                                .id(i)
+                                .buttonStyle(.plain)
+                                .disabled(!item.isEnabled)
+                                .onHover { inside in
+                                    guard item.isEnabled else { return }
+                                    if inside { hover = i } else if hover == i { hover = nil }
+                                }
+                            } else if item.isSeparatorItem {
+                                Color(nsColor: Chrome.subtleLine)
+                                    .frame(height: 1)
+                                    .padding(.vertical, 5)
+                            }
+                        }
                     }
                 }
+                .onChange(of: selected) { index in
+                    if let index { reader.scrollTo(index) }
+                }
             }
+            Text("↑ ↓  Choose     ↩  Run     Esc  Close")
+                .font(.caption)
+                .foregroundColor(Color(nsColor: Chrome.secondary))
+        }
+        .onAppear {
+            Self.activeToken = token
+            if selected == nil { selected = enabledIndices.first }
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
+                guard Self.activeToken == token,
+                      let window = event.window, window.attachedSheet == nil, NSApp.modalWindow == nil,
+                      ToolPanels.shared.surface(in: window)?.current?.title == "File Actions",
+                      !(window.firstResponder is NSTextView),
+                      event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return event }
+                switch event.keyCode {
+                case 125:
+                    moveSelection(1)
+                    return nil
+                case 126:
+                    moveSelection(-1)
+                    return nil
+                case 36, 76:
+                    if let idx = selected ?? hover, actions.indices.contains(idx),
+                       actions[idx].action != nil, actions[idx].isEnabled {
+                        perform(actions[idx])
+                        return nil
+                    }
+                    return event
+                default:
+                    return event
+                }
+            }
+        }
+        .onDisappear {
+            if Self.activeToken == token { Self.activeToken = nil }
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
         }
     }
 }
@@ -1315,19 +1644,31 @@ private struct FilePrompt: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(path).font(.callout).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(path)
-            TextField(placeholder, text: $value).textFieldStyle(.roundedBorder).focused($focus)
+            Text(path)
+                .font(.callout)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .foregroundColor(Color(nsColor: Chrome.secondary))
+                .help(path)
+            GTTextField(placeholder: placeholder, text: $value)
+                .focused($focus)
                 .onChange(of: value) { _ in error = "" }
             if !error.isEmpty { Text(error).font(.caption).foregroundColor(.orange) }
-            else if action == "Copy" { Text(placeholder).font(.caption).foregroundStyle(.secondary) }
+            else if action == "Copy" {
+                Text(placeholder).font(.caption).foregroundColor(Color(nsColor: Chrome.secondary))
+            }
             Spacer(minLength: 0)
-            HStack {
+            HStack(spacing: 8) {
                 Spacer()
                 Button("Cancel", action: close)
+                    .buttonStyle(.gtSecondary)
                 Button(action) {
                     do { try submit(value) }
                     catch { self.error = error.localizedDescription; focus = true }
-                }.keyboardShortcut(.defaultAction).disabled(value.isEmpty)
+                }
+                .buttonStyle(.gtPrimary)
+                .keyboardShortcut(.defaultAction)
+                .disabled(value.isEmpty)
             }
         }.onAppear { focus = true }
     }
@@ -1341,15 +1682,24 @@ private struct FileCollision: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Name already exists", systemImage: "doc.on.doc").font(.system(size: 12, weight: .medium))
-            Text(file.display).font(.caption).foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.middle).help(file.display)
+            Label("Name already exists", systemImage: "doc.on.doc")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(Color(nsColor: Chrome.text))
+            Text(file.display)
+                .font(.caption)
+                .foregroundColor(Color(nsColor: Chrome.secondary))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(file.display)
             HStack(spacing: 6) {
-                Button("Keep Both") { choose(.keepBoth) }.buttonStyle(.borderedProminent)
-                Button("Skip") { choose(.skip) }
-                if replace { Button("Replace", role: .destructive) { choose(.replace) } }
-            }.controlSize(.small)
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
-            .background(Color(nsColor: Chrome.raised))
+                Button("Keep Both") { choose(.keepBoth) }.buttonStyle(.gtPrimaryCompact)
+                Button("Skip") { choose(.skip) }.buttonStyle(.gtSecondaryCompact)
+                if replace { Button("Replace") { choose(.replace) }.buttonStyle(.gtDestructiveCompact) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(nsColor: Chrome.raised))
+        .overlay(alignment: .top) { Color(nsColor: Chrome.line).frame(height: 1) }
     }
 }

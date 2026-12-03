@@ -40,14 +40,14 @@ struct NativeRelease: Equatable {
         }
         let version = String(release.tag_name.dropFirst())
         guard try components(installed).lexicographicallyPrecedes(components(version)) else { return nil }
-        let name = "GenieTerm-native-darwin-arm64-\(version).zip"
+        let name = "GenieTerm-darwin-arm64-\(version).zip"
         let url = releases.appendingPathComponent("download/\(release.tag_name)/" + name)
         let candidates = release.assets.filter { $0.name == name }
         guard candidates.count == 1, let asset = candidates.first, asset.state == "uploaded",
               asset.browser_download_url == url.absoluteString, (1...1_073_741_824).contains(asset.size),
               let checksum = asset.digest, checksum.hasPrefix("sha256:"), checksum.utf8.count == 71,
               checksum.dropFirst(7).allSatisfy({ "0123456789abcdef".contains($0) }) else {
-            throw WaveError("Release \(version) has no verifiable native download for Apple silicon.")
+            throw WaveError("Release \(version) has no verifiable macOS download for Apple silicon.")
         }
         return NativeRelease(version: version, url: url, size: asset.size, digest: String(checksum.dropFirst(7)))
     }
@@ -136,10 +136,12 @@ private final class NativeDownload: NSObject, URLSessionDownloadDelegate {
 @MainActor
 final class NativeUpdater: ObservableObject {
     static let shared = NativeUpdater()
-    let installed = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    let installed = Bundle.main.object(forInfoDictionaryKey: "GenieTermVersion") as? String
+        ?? Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
     @Published private(set) var available: NativeRelease?
     @Published private(set) var archive: URL?
     @Published private(set) var status = ""
+    @Published private(set) var failed = false
     @Published private(set) var busy = false
     private var work: Task<Void, Never>?
     private weak var manager: WorkspaceManager?
@@ -185,7 +187,7 @@ final class NativeUpdater: ObservableObject {
             }
         }
         if let archive, !FileManager.default.fileExists(atPath: archive.path) { self.archive = nil }
-        check()
+        if available == nil && !busy { check() }
     }
 
     func check() {
@@ -201,7 +203,7 @@ final class NativeUpdater: ObservableObject {
             return release == nil ? "No newer stable version is available." : ""
         }
         #else
-        status = "Native updates are currently available only for Apple silicon."
+        status = "Automatic update checks are available on Apple silicon Macs."
         #endif
     }
 
@@ -218,11 +220,15 @@ final class NativeUpdater: ObservableObject {
     private func run(_ message: String, operation: @escaping () async throws -> String) {
         guard !busy else { return }
         busy = true
+        failed = false
         status = message
         work = Task {
             defer { busy = false; work = nil }
             do { status = try await operation() }
-            catch { status = Task.isCancelled ? "Cancelled." : error.localizedDescription }
+            catch {
+                failed = !Task.isCancelled
+                status = Task.isCancelled ? "Cancelled." : error.localizedDescription
+            }
         }
     }
 }
@@ -232,36 +238,58 @@ private struct NativeUpdatePage: View {
     @ObservedObject var updater: NativeUpdater
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("GenieTerm Native \(updater.installed)", systemImage: "terminal").font(.headline)
-                    if let release = updater.available {
-                        Link("Release notes for \(release.version)", destination: release.notes)
-                        if updater.archive != nil {
-                            Text("Download verified. Quit GenieTerm Native, unzip the file in Downloads and replace GenieTerm Native.app. Your native workspaces and settings stay in place.")
-                        } else {
-                            Text("GenieTerm Native \(release.version) is available. We verify the ZIP against the published checksum. You install it manually.")
-                        }
-                        Text("This release uses an ad-hoc signature and has no Apple notarization.")
-                            .font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "terminal")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(Color(nsColor: Chrome.accent))
+                        Text("GenieTerm \(updater.installed)")
+                            .font(.system(size: 14, weight: .semibold))
                     }
-                    if !updater.status.isEmpty { Text(updater.status).textSelection(.enabled) }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                    if let release = updater.available {
+                        if updater.archive != nil {
+                            Text("Download verified. Quit GenieTerm, unzip the archive in Downloads, and replace GenieTerm.app in Applications.")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(Color(nsColor: Chrome.text))
+                        } else {
+                            Text("GenieTerm \(release.version) is available. The downloaded ZIP is verified against the published SHA-256 digest.")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(Color(nsColor: Chrome.text))
+                        }
+                        Link("Release notes for \(release.version)", destination: release.notes)
+                            .font(.system(size: 12))
+                        Text("Signed ad-hoc without Apple notarization.")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(Color(nsColor: Chrome.secondary))
+                    }
+                    if !updater.status.isEmpty {
+                        Text(updater.status)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(updater.failed ? .orange : Color(nsColor: Chrome.secondary))
+                            .textSelection(.enabled)
+                    }
+                    if updater.busy {
+                        GTProgressBar()
+                            .padding(.top, 2)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack {
+            HStack(spacing: 8) {
                 if updater.busy {
-                    ProgressView().controlSize(.small)
+                    GTSpinner(size: 13)
                     Spacer()
-                    Button("Cancel", action: updater.cancel)
+                    Button("Cancel", action: updater.cancel).buttonStyle(.gtSecondary)
                 } else {
-                    Button("Check Again", action: updater.check)
+                    Button("Check Again", action: updater.check).buttonStyle(.gtSecondary)
                     Spacer()
                     if let archive = updater.archive {
                         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([archive]) }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.gtPrimary)
                     } else if updater.available != nil {
-                        Button("Download ZIP", action: updater.download).buttonStyle(.borderedProminent)
+                        Button("Download ZIP", action: updater.download).buttonStyle(.gtPrimary)
                     }
                 }
             }

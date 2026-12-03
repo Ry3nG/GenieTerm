@@ -29,7 +29,8 @@ enum WaveImport {
                 ?? directory("XDG_CONFIG_HOME")?.appendingPathComponent("genieterm")
                 ?? home.appendingPathComponent(".config/genieterm")
         }
-        guard fm.fileExists(atPath: data.appendingPathComponent("db/waveterm.db").path) else { return nil }
+        guard fm.fileExists(atPath: data.appendingPathComponent("db/waveterm.db").path),
+              fm.fileExists(atPath: data.appendingPathComponent("wave.lock").path) else { return nil }
         return ProfileWelcome(data: data, config: config, destination: destination)
     }
 
@@ -301,8 +302,8 @@ private struct WelcomeView: View {
             HStack(spacing: 14) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 62, height: 62).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Welcome to GenieTerm Native").font(.system(size: 22, weight: .semibold))
-                    Text("Import once or start fresh. Your Desktop profile stays unchanged. The two apps don’t sync.")
+                    Text("Welcome to GenieTerm 2").font(.system(size: 22, weight: .semibold))
+                    Text("Import your 1.x workspaces once or start fresh. Your previous profile stays unchanged.")
                         .foregroundColor(Color(nsColor: Chrome.secondary))
                 }
             }
@@ -319,7 +320,10 @@ private struct WelcomeView: View {
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: Chrome.line)))
             Spacer(minLength: 0)
             if let progress = page.progress {
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text(progress) }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) { GTSpinner(size: 12); Text(progress) }
+                    GTProgressBar()
+                }
             } else if !page.error.isEmpty {
                 Text(page.error).lineLimit(2).foregroundColor(.orange).textSelection(.enabled).help(page.error)
             }

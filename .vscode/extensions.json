@@ -2,8 +2,8 @@
     "recommendations": [
         "esbenp.prettier-vscode",
         "golang.go",
-        "dbaeumer.vscode-eslint",
-        "vitest.explorer",
+        "swiftlang.swift-vscode",
+        "rust-lang.rust-analyzer",
         "task.vscode-task"
     ]
 }

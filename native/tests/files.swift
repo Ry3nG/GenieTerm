@@ -45,9 +45,39 @@ func testFiles(client: WaveClient) async throws {
     pane.frame = NSRect(x: 0, y: 0, width: 650, height: 400)
     pane.layoutSubtreeIfNeeded()
     await pane.reading?.value
-    guard pane.visible.count == 2, pane.content.bounds.height > 100 else {
+    guard pane.visible.count == 2,
+          pane.toolbar.frame.height >= 28,
+          pane.content.bounds.height > 100,
+          pane.footer.frame.minX == 0,
+          pane.footer.frame.width == pane.bounds.width,
+          pane.content.subviews.first?.frame == pane.content.bounds else {
         throw FileProblem("File list failed: \(pane.status.stringValue).")
     }
+    // Verify the rendered Files pane paints both toolbar and table rows (guarding
+    // against macOS 14+ clipsToBounds=false overdraw from sibling dividers).
+    let pixelWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 400),
+                               styleMask: [.borderless], backing: .buffered, defer: false)
+    pixelWindow.isReleasedWhenClosed = false
+    pixelWindow.appearance = NSAppearance(named: .darkAqua)
+    pixelWindow.contentView?.addSubview(pane)
+    pixelWindow.layoutIfNeeded()
+    if let rep = pane.bitmapImageRepForCachingDisplay(in: pane.bounds) {
+        pane.cacheDisplay(in: pane.bounds, to: rep)
+        var colors = Set<Int>()
+        for y in stride(from: 6, to: min(rep.pixelsHigh, 120), by: 4) {
+            for x in stride(from: 8, to: min(rep.pixelsWide, 420), by: 8) {
+                if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) {
+                    let key = (Int(c.redComponent * 31) << 10) | (Int(c.greenComponent * 31) << 5) | Int(c.blueComponent * 31)
+                    colors.insert(key)
+                }
+            }
+        }
+        guard colors.count >= 4 else {
+            throw FileProblem("Files pane rendered as a blank uniform surface (distinct colors: \(colors.count)).")
+        }
+    }
+    pane.removeFromSuperview()
+    pixelWindow.close()
     let table = (pane.content.subviews.first as? NSScrollView)?.documentView as! NSTableView
     table.selectRowIndexes(IndexSet(integersIn: 0..<2), byExtendingSelection: false)
     let drag = NSPasteboard.withUniqueName()
@@ -151,6 +181,7 @@ func testFiles(client: WaveClient) async throws {
     guard pane.searching == nil, pane.status.stringValue.hasPrefix("Page 18 of") else {
         throw FileProblem("Cancelled search changed the displayed page.")
     }
+    try await testDiagnosticNavigation(client, folder: source)
     try await testAdvancedEditor(pane, file: source.child("example.json"))
 
     let web = makeFileView(client: client, block: ["meta": ["view": "web", "url": ""]], open: { _ in }) as! NativeWebView
@@ -167,6 +198,68 @@ func testFiles(client: WaveClient) async throws {
         try await Task.sleep(nanoseconds: 25_000_000)
     }
     throw FileProblem("Web selector did not return the loaded page.")
+}
+
+@MainActor
+func testDiagnosticNavigation(_ client: WaveClient, folder: FileLocation) async throws {
+    let file = try folder.child("diagnostic.md")
+    let source = "# Heading\r\n🐈问题\r\n"
+    try Data(source.utf8).write(to: file.url)
+    defer { try? FileManager.default.removeItem(at: file.url) }
+    var opened: [ToolData] = []
+    let context = ToolContext(client: client, terminal: nil, block: ["meta": ["cmd:cwd": folder.path]]) { opened.append($0) }
+    for token in ["elapsed:12", "8.1:2", "diagnostic.md", "custom://host/file:4"] {
+        context.openTarget(token, forward: false)
+    }
+    guard opened.isEmpty else { throw FileProblem("Ordinary terminal output opened a Files pane.") }
+    let ssh = ToolContext(client: client, terminal: nil, block: ["meta": ["cmd:cwd": "/src", "connection": "test-ssh"]]) { opened.append($0) }
+    ssh.openTarget("main.swift:42", forward: false)
+    guard opened.last?["connection"] as? String == "test-ssh", opened.last?["file"] as? String == "/src/main.swift",
+          opened.last?["file:position"] as? String == "42" else { throw FileProblem("Diagnostic lost its SSH location.") }
+    context.openTarget("diagnostic.md:2:2", forward: false)
+    guard opened.count == 2, let meta = opened.last, meta["file"] as? String == file.path else {
+        throw FileProblem("Bare diagnostic target did not resolve against the terminal directory.")
+    }
+    let pane = makeFileView(client: client, block: ["meta": meta], open: { _ in }) as! NativeFilesView
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = pane
+    defer { pane.dispose(); window.close() }
+    await pane.reading?.value
+    let offset = (source as NSString).range(of: "问题").location
+    guard pane.editor?.string == source, pane.editor?.selectedRange().location == offset,
+          FileText.sourceOffset("2:99", in: source as NSString) == offset + 2,
+          FileText.sourceOffset("4", in: source as NSString) == nil else {
+        throw FileProblem("Diagnostic line or Unicode column was lost in the Files pane.")
+    }
+
+    func command(_ code: UInt16, _ key: String) -> Bool {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil, characters: key,
+                                           charactersIgnoringModifiers: key, isARepeat: false, keyCode: code) else { return false }
+        return window.performKeyEquivalent(with: event)
+    }
+    pane.focus()
+    guard command(14, "e") else { throw FileProblem("Files ignored the Edit keyboard shortcut.") }
+    await pane.reading?.value
+    guard pane.editor?.isEditable == true else { throw FileProblem("Edit shortcut did not open the source editor.") }
+    _ = command(126, "\u{f700}")
+    guard pane.reading == nil, pane.location == file else { throw FileProblem("Filesystem shortcuts intercepted editor cursor navigation.") }
+    guard command(14, "e") else { throw FileProblem("Files ignored the Preview keyboard shortcut.") }
+    await pane.reading?.value
+    guard pane.content.subviews.first is MarkdownPreview, command(126, "\u{f700}") else {
+        throw FileProblem("Files did not switch back to the formatted preview or handle its parent shortcut.")
+    }
+    await pane.reading?.value
+    guard pane.location == folder, command(123, "\u{f702}") else { throw FileProblem("Files did not navigate to the parent folder.") }
+    await pane.reading?.value
+    guard pane.location == file, command(124, "\u{f703}") else { throw FileProblem("Files did not navigate back to the document.") }
+    await pane.reading?.value
+    guard pane.location == folder else { throw FileProblem("Files did not navigate forward to the folder.") }
+    guard command(31, "o"), let picker = window.attachedSheet as? NSOpenPanel else {
+        throw FileProblem("Open shortcut did not present the picker in the Files window.")
+    }
+    picker.cancel(nil)
 }
 
 @MainActor
@@ -202,6 +295,50 @@ private func testAdvancedEditor(_ pane: NativeFilesView, file: FileLocation) asy
         throw FileProblem("Switching editor lost unsaved changes.")
     }
     await pane.save()
+    guard await pane.switchEditor(advanced: true), let closing = pane.advanced else {
+        throw FileProblem("Cannot prepare Monaco for close.")
+    }
+    let original = try Data(contentsOf: file.url)
+    // Queue a real WebKit keystroke, then close before yielding for its edit notification.
+    func queueKey() {
+        closing.evaluateJavaScript("editor.setPosition({lineNumber:1,column:2}); editor.trigger('keyboard','type',{text:'X'})", completionHandler: nil)
+    }
+    func close(choosing response: NSApplication.ModalResponse) async -> (allowed: Bool, prompted: Bool) {
+        var prompted = false
+        let timer = Timer(timeInterval: 0.02, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                if NSApp.modalWindow != nil {
+                    prompted = true
+                    NSApp.stopModal(withCode: response)
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        defer { timer.invalidate() }
+        let review = CloseReview()
+        defer { review.finish() }
+        return (await pane.canClose(review), prompted)
+    }
+    queueKey()
+    let cancelled = await close(choosing: .alertSecondButtonReturn)
+    guard cancelled.prompted, !cancelled.allowed, pane.dirty, try Data(contentsOf: file.url) == original,
+          try await closing.evaluateJavaScript("editor.getRawOptions().readOnly") as? Bool == false else {
+        throw FileProblem("Keep Editing lost the pending keystroke or left the editor locked.")
+    }
+    queueKey()
+    let saved = await close(choosing: .alertFirstButtonReturn)
+    guard saved.prompted, saved.allowed, !pane.dirty,
+          try Data(contentsOf: file.url) == Data("{XX\r\n\"🐈\": 42\r\n}".utf8) else {
+        throw FileProblem("Closing Monaco failed to save the last keystroke.")
+    }
+    // An accepted pane stays frozen while the rest of its tab or window is reviewed.
+    let review = CloseReview()
+    defer { review.finish() }
+    guard await pane.canClose(review),
+          try await closing.evaluateJavaScript("editor.getRawOptions().readOnly") as? Bool == true,
+          await !pane.canClose(CloseReview()) else {
+        throw FileProblem("A second close could change an already reviewed editor.")
+    }
 }
 
 @MainActor

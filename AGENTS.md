@@ -1,19 +1,21 @@
-@.kilocode/rules/rules.md
+@/Users/zrgong/Code/GenieTerm/.kilocode/rules/rules.md
 
 ---
 
-## Skill Guides
+## Project Architecture (GenieTerm 2.0)
 
-This project uses a set of "skill" guides — focused how-to documents for common implementation tasks. When your task matches one of the descriptions below, **read the linked SKILL.md file before proceeding** and follow its instructions precisely.
+GenieTerm 2 is a native macOS application (Swift AppKit/SwiftUI + Rust `alacritty_terminal` + Go `wavesrv`/`genie` helpers):
 
-| Skill        | File                                     | Description                                                                                                                                                                                                                                 |
-| ------------ | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| release      | `.kilocode/skills/release/SKILL.md`      | Prepare, publish or resume a GenieTerm release through public downloads, update feeds and website verification. Use when asked to ship a fix or finish a product release. |
-| add-config   | `.kilocode/skills/add-config/SKILL.md`   | Guide for adding new configuration settings to GenieTerm. Use when adding a new setting to the configuration system, implementing a new config key, or adding user-customizable settings.                                               |
-| add-rpc      | `.kilocode/skills/add-rpc/SKILL.md`      | Guide for adding new RPC calls to GenieTerm. Use when implementing new RPC commands, adding server-client communication methods, or extending the RPC interface with new functionality.                                                 |
-| add-wshcmd   | `.kilocode/skills/add-wshcmd/SKILL.md`   | Guide for adding new wsh commands to GenieTerm. Use when implementing new CLI commands, adding command-line functionality, or extending the wsh command interface.                                                                      |
-| context-menu | `.kilocode/skills/context-menu/SKILL.md` | Guide for creating and displaying context menus in GenieTerm. Use when implementing right-click menus, adding context menu items, creating submenus, or handling menu interactions with checkboxes and separators.                      |
-| create-view  | `.kilocode/skills/create-view/SKILL.md`  | Guide for implementing a new view type in GenieTerm. Use when creating a new view component, implementing the ViewModel interface, registering a new view type in BlockRegistry, or adding a new content type to display within blocks. |
-| electron-api | `.kilocode/skills/electron-api/SKILL.md` | Guide for adding new Electron APIs to GenieTerm. Use when implementing new frontend-to-electron communications via preload/IPC.                                                                                                         |
-| waveenv      | `.kilocode/skills/waveenv/SKILL.md`      | Guide for creating WaveEnv narrowings in GenieTerm. Use when writing a named subset type of WaveEnv for a component tree, documenting environmental dependencies, or enabling mock environments for preview/test server usage.          |
-| wps-events   | `.kilocode/skills/wps-events/SKILL.md`   | Guide for working with GenieTerm's WPS (Wave PubSub) event system. Use when implementing new event types, publishing events, subscribing to events, or adding asynchronous communication between components.                            |
+- `native/macos/` — Swift AppKit/SwiftUI workspace, direct CoreText renderer (`terminaldraw.swift`), input/Kitty keyboard (`terminalkeys.swift`), SSH/Host/Files/Command AI/Settings/Updater.
+- `native/src/` — Rust terminal engine (`alacritty_terminal`), command marker tracker, scrollback search, CSV indexer (`libgenieterm_native.a`).
+- `native/web/` — Minimal JS modules bundled for JavaScriptCore completions and on-demand VDOM views.
+- `pkg/`, `cmd/` — Go workspace server (`wavesrv`) and cross-platform remote SSH helpers (`genie`).
+- `site/` — Static GenieTerm 2.0 product page deployed to GitHub Pages.
+
+## Common Commands
+
+- `task build` — Build `native/target/GenieTerm.app`.
+- `task test` — Run Rust unit tests and Swift window/workspace/SSH tests.
+- `task package` — Test, package `.dmg` and `.zip`, and run packaged verification.
+- `task check` — Run Go tests, native tests, and formatting checks.
+- `npm run site:verify` — Verify `site/` with Playwright across viewports.

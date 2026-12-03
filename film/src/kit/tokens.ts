@@ -1,5 +1,3 @@
-// GenieTerm's own design tokens (frontend/tailwindsetup.css), plus terminal colors sampled
-// from 4x captures of the app, so the film's rebuilt UI matches the product exactly.
 export const T = {
     bg: "#1d1d1f",
     term: "#0e0e0f",

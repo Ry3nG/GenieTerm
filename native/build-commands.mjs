@@ -8,7 +8,7 @@ const output = process.argv[2];
 const fig = dirname(fileURLToPath(import.meta.resolve("@withfig/autocomplete")));
 await build({
   entryPoints: ["native/commands.ts"], bundle: true, format: "iife", globalName: "GenieCommands",
-  alias: { "@": "./frontend" }, target: "safari15",
+  target: "safari15",
   // Vite's dynamic import hook is replaced by a native read of a single static spec.
   define: { "import.meta.glob": "emptyGlob" }, banner: { js: "function emptyGlob() { return {}; }" },
   outfile: join(output, "commands.js")

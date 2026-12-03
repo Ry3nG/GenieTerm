@@ -121,7 +121,9 @@ struct HistoryPanel: View {
     @State private var filter = ""
     @State private var status = "all"
     @State private var selected: String?
+    @State private var hovered: String?
     @State private var message = ""
+    @State private var messageError = false
     @State private var clearing = false
     private var rows: [HistoryEntry] {
         history.entries.filter { entry in
@@ -133,38 +135,60 @@ struct HistoryPanel: View {
         if row.blockid == ctx.blockID {
             guard let terminal = ctx.terminal, let mark = terminal.retainedCommands().first(where: {
                 ($0.streamid == row.streamid || $0.started == row.startts) && String($0.text.prefix(4096)) == row.command
-            }) else { message = "The original output is no longer in scrollback."; return }
+            }) else { message = "The original output is no longer in scrollback."; messageError = true; return }
             terminal.jump(to: mark)
             close()
         } else {
             close()
-            ctx.open(["blockid":row.blockid,"startts":row.startts,"command":row.command,"streamid":row.streamid ?? ""])
+            ctx.open(["blockid": row.blockid, "startts": row.startts, "command": row.command, "streamid": row.streamid ?? ""])
         }
     }
 
     private func select(_ delta: Int) {
         let matches = rows
         guard !matches.isEmpty else { return }
+        hovered = nil
         let i = matches.firstIndex { $0.id == selected } ?? (delta > 0 ? -1 : matches.count)
         selected = matches[max(0, min(matches.count - 1, i + delta))].id
     }
 
-    private func item(_ entry: HistoryEntry) -> some View {
+    private func deleteSelected(_ row: HistoryEntry, from matches: [HistoryEntry]) {
+        if let idx = matches.firstIndex(where: { $0.id == row.id }) {
+            if idx + 1 < matches.count { selected = matches[idx + 1].id }
+            else if idx > 0 { selected = matches[idx - 1].id }
+            else { selected = nil }
+        }
+        history.remove(row.id)
+    }
+
+    private func item(_ entry: HistoryEntry, isSelected: Bool) -> some View {
         let host = entry.connection.isEmpty ? "Local" : entry.connection
         let location = [host, entry.cwd].filter { !$0.isEmpty }.joined(separator: "  ·  ")
         let status = entry.exitcode.map { "Exit \($0)" } ?? entry.status.capitalized
         let failed = entry.failureLabel != nil
         let success = entry.status == "success"
+        let accent = Color(nsColor: Chrome.accent)
         return HStack(alignment: .firstTextBaseline, spacing: 9) {
             Image(systemName: failed ? "xmark.circle.fill" : success ? "checkmark.circle" : "minus.circle")
-                .foregroundColor(failed ? .red : success ? .green : .secondary)
+                .font(.system(size: 12.5))
+                .foregroundColor(failed ? .red : success ? .green : Color(nsColor: Chrome.secondary))
                 .accessibilityLabel(status).help(status)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(entry.command).font(.system(.body, design: .monospaced)).lineLimit(2).help(entry.command)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(entry.command)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundColor(Color(nsColor: Chrome.text))
+                        .lineLimit(2)
+                        .help(entry.command)
+                    Spacer(minLength: 4)
                     if let failure = entry.failureLabel {
-                        Spacer(minLength: 4)
-                        Text(failure).font(.caption.weight(.semibold)).fixedSize()
+                        Text(failure)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(.red)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.red.opacity(0.14)))
+                            .fixedSize()
                     }
                 }
                 HStack {
@@ -174,81 +198,129 @@ struct HistoryPanel: View {
                         let date = Date(timeIntervalSince1970: Double(entry.startts) / 1000)
                         Text(date, format: .dateTime.month().day().hour().minute()).fixedSize()
                     }
-                }.font(.caption).foregroundStyle(.secondary)
+                }
+                .font(.system(size: 11))
+                .foregroundColor(Color(nsColor: Chrome.secondary))
             }
-        }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            .simultaneousGesture(TapGesture(count:2).onEnded { open(entry) })
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(isSelected ? accent.opacity(0.15)
+                  : (hovered == entry.id ? Color(nsColor: Chrome.hover) : .clear)))
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            selected = entry.id
+            open(entry)
+        }
+        .onTapGesture(count: 1) {
+            selected = entry.id
+        }
+        .onHover { inside in
+            if inside { hovered = entry.id } else if hovered == entry.id { hovered = nil }
+        }
     }
 
     var body: some View {
         let matches = rows
-        return VStack(alignment: .leading) {
-            PaletteSearch(query:$filter, navigate:select, run:{
-                if let row = matches.first(where:{ $0.id == selected }) ?? matches.first { open(row) }
-            }, close:close, placeholder:"Search commands, hosts or folders")
-                .frame(height:24)
-            Picker("Status", selection: $status) {
-                ForEach(["all", "success", "failed", "unknown"], id: \.self) { Text($0.capitalized) }
-            }.labelsHidden().pickerStyle(.segmented)
+        return VStack(alignment: .leading, spacing: 10) {
+            PaletteSearch(query: $filter, navigate: select, run: {
+                if let row = matches.first(where: { $0.id == selected }) ?? matches.first { open(row) }
+            }, close: close, placeholder: "Search commands, hosts or folders")
+                .frame(height: 28)
+            GTSegmentedControl(options: [("all", "All"), ("success", "Success"), ("failed", "Failed"), ("unknown", "Unknown")],
+                               selection: $status, compact: true)
             if matches.isEmpty {
-                VStack(spacing: 9) {
-                    Image(systemName: "clock.arrow.circlepath").font(.title2).foregroundStyle(.secondary)
+                VStack(spacing: 10) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 24))
+                        .foregroundColor(Color(nsColor: Chrome.secondary))
                     Text(history.entries.isEmpty ? "No saved commands" : "No matching commands")
-                        .font(.headline)
+                        .font(.system(size: 13.5, weight: .semibold))
                     if history.entries.isEmpty {
                         Text("Commands appear here after you run them in a supported shell.")
-                            .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                            .font(.system(size: 12))
+                            .multilineTextAlignment(.center)
+                            .foregroundColor(Color(nsColor: Chrome.secondary))
                     } else {
                         Button("Reset Filters") { filter = ""; status = "all" }
+                            .buttonStyle(.gtSecondaryCompact)
                     }
-                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
-                    List(matches, selection: $selected) { entry in item(entry).tag(entry.id) }
-                        .onChange(of: selected) { id in if let id { proxy.scrollTo(id) } }
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(matches) { entry in
+                                item(entry, isSelected: selected == entry.id).id(entry.id)
+                            }
+                        }
+                    }
+                    .onChange(of: selected) { id in if let id { proxy.scrollTo(id) } }
                 }
             }
             if !history.error.isEmpty {
-                Label(history.error, systemImage: "exclamationmark.triangle").foregroundColor(.orange)
+                Label(history.error, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 12)).foregroundColor(.orange)
             }
-            if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
+            if !message.isEmpty {
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundColor(messageError ? .orange : Color(nsColor: Chrome.secondary))
+            }
+            Color(nsColor: Chrome.subtleLine).frame(height: 1)
             if clearing {
-                HStack {
-                    Text("Clear all saved commands?")
-                    Spacer(minLength:4)
-                    Button("Cancel") { clearing = false }
-                    Button("Clear All", role:.destructive) { history.remove(nil); clearing = false }
+                HStack(spacing: 8) {
+                    Text("Clear all saved commands?").font(.system(size: 12))
+                    Spacer(minLength: 4)
+                    Button("Cancel") { clearing = false }.buttonStyle(.gtSecondaryCompact)
+                    Button("Clear All", role: .destructive) { history.remove(nil); selected = nil; clearing = false }
+                        .buttonStyle(.gtDestructiveCompact)
                 }
-            } else { HStack {
-                Button("Clear…") { clearing = true }.disabled(history.entries.isEmpty)
-                Spacer(minLength:4)
-                if let row = matches.first(where: { $0.id == selected }) {
-                    Button { history.remove(row.id) } label: { Image(systemName: "trash") }
-                        .help("Remove this command from history").accessibilityLabel("Remove from history")
-                    Button { copyToolText(row.command); message = "Copied command" } label: { Image(systemName: "doc.on.doc") }
-                        .help("Copy command").accessibilityLabel("Copy command")
-                    Button("Open") { open(row) }.keyboardShortcut(.defaultAction).help("Jump to the original output")
-                    Button("Insert") {
-                        if ctx.terminal?.insertCommand(row.command) == true { close() }
-                        else { message = "Select an idle shell prompt, or copy the command." }
-                    }.disabled(ctx.terminal == nil).help("Insert at this prompt without running")
-                }
-            } }
-        }.controlSize(.small)
-            .onChange(of: filter) { _ in selected = matches.first?.id; clearing = false }
-            .onChange(of: status) { _ in selected = matches.first?.id; clearing = false }
-            .onChange(of: selected) { _ in message = ""; clearing = false }
-            .onAppear {
-                if selected == nil { selected = matches.first?.id }
-                if let window = ctx.anchor?.window, let page = ToolPanels.shared.surface(in:window)?.current,
-                   page.title == "Command History" {
-                    page.onEscape = {
-                        guard clearing else { return false }
-                        clearing = false
-                        return true
+            } else {
+                HStack(spacing: 6) {
+                    Button("Clear…") { clearing = true }
+                        .buttonStyle(.gtGhostCompact)
+                        .disabled(history.entries.isEmpty)
+                    Spacer(minLength: 4)
+                    if let row = matches.first(where: { $0.id == selected }) {
+                        GTIconButton(symbol: "trash", label: "Remove from history") {
+                            deleteSelected(row, from: matches)
+                        }
+                        GTIconButton(symbol: "doc.on.doc", label: "Copy command") {
+                            copyToolText(row.command); message = "Copied command"; messageError = false
+                        }
+                        Button("Insert") {
+                            if ctx.terminal?.insertCommand(row.command) == true { close() }
+                            else { message = "Select an idle shell prompt, or copy the command."; messageError = true }
+                        }
+                        .buttonStyle(.gtSecondaryCompact)
+                        .disabled(ctx.terminal == nil)
+                        .help("Insert at this prompt without running")
+                        Button("Open") { open(row) }
+                            .buttonStyle(.gtPrimaryCompact)
+                            .keyboardShortcut(.defaultAction)
+                            .help("Jump to the original output")
                     }
                 }
             }
+        }
+        .onChange(of: filter) { _ in selected = matches.first?.id; clearing = false }
+        .onChange(of: status) { _ in selected = matches.first?.id; clearing = false }
+        .onChange(of: selected) { _ in message = ""; messageError = false; clearing = false }
+        .onAppear {
+            if selected == nil { selected = matches.first?.id }
+            if let window = ctx.anchor?.window, let page = ToolPanels.shared.surface(in: window)?.current,
+               page.title == "Command History" {
+                page.onEscape = {
+                    guard clearing else { return false }
+                    clearing = false
+                    return true
+                }
+            }
+        }
     }
 }
 
@@ -278,19 +350,22 @@ struct TerminalFind: View {
     }
 
     var body: some View {
-        HStack(spacing:6) {
-            PaletteSearch(query:$query, navigate:step,
-                          run:{ step(NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? -1 : 1) },
-                          close:close, placeholder:"Search scrollback")
-                .frame(height:24)
+        HStack(spacing: 6) {
+            PaletteSearch(query: $query, navigate: step,
+                          run: { step(NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? -1 : 1) },
+                          close: close, placeholder: "Search scrollback")
+                .frame(height: 26)
             if !query.isEmpty && query == searched && !found {
-                Text("No match").font(.caption).foregroundStyle(.secondary)
+                Text("No match")
+                    .font(.system(size: 11))
+                    .foregroundColor(Color(nsColor: Chrome.secondary))
+                    .fixedSize()
             }
-            Button { step(-1) } label: { Image(systemName:"chevron.up") }
-                .keyboardShortcut("g",modifiers:[.command,.shift]).help("Previous match (⇧↩)")
+            GTIconButton(symbol: "chevron.up", label: "Previous match (⇧↩)", size: 24, symbolSize: 11) { step(-1) }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
                 .disabled(query.isEmpty)
-            Button { step(1) } label: { Image(systemName:"chevron.down") }
-                .keyboardShortcut("g",modifiers:.command).help("Next match (↩)")
+            GTIconButton(symbol: "chevron.down", label: "Next match (↩)", size: 24, symbolSize: 11) { step(1) }
+                .keyboardShortcut("g", modifiers: .command)
                 .disabled(query.isEmpty)
         }.onAppear {
             guard let window = terminal.window, let page = ToolPanels.shared.surface(in:window)?.current,
@@ -326,18 +401,24 @@ private struct OutputPanel: View {
     let close: () -> Void
     @State private var query = ""
     @State private var marks = [CommandMark]()
-    @State private var choice: Int64 = 0
+    @State private var choiceID: String?
+    @State private var choiceStarted: Int64 = 0
+    @State private var fallbackMark: CommandMark?
     @State private var snapshot = ""
     @State private var rows = 0..<0
     @State private var matches = [[Int]]()
+    @State private var hoveredMatch: Int?
     @State private var notice = ""
     @State private var initialized = false
-    @FocusState private var searching: Bool
-    private var current: CommandMark? { marks.first { $0.started == choice } }
+    private var current: CommandMark? {
+        if let choiceID, let found = marks.first(where: { $0.streamid == choiceID }) { return found }
+        if choiceStarted != 0, let found = marks.first(where: { $0.started == choiceStarted }) { return found }
+        return fallbackMark
+    }
     private func capture() {
         guard let screen = terminal.screen else { return }
         rows = current.flatMap { terminal.commandRows($0) } ?? (-screen.history..<screen.rows)
-        snapshot = terminal.capturedText(from:rows.lowerBound,to:rows.upperBound - 1)
+        snapshot = terminal.capturedText(from: rows.lowerBound, to: rows.upperBound - 1)
         notice = ""
     }
     private func go(_ line: [Int]) {
@@ -346,108 +427,165 @@ private struct OutputPanel: View {
         close()
         // Releasing a docked inspector restores the PTY height. Resolve the
         // original command after that resize before selecting a matching line.
-        let first = terminal.retainedCommands().first { $0.streamid == id }?.outputrow
+        let first = id.flatMap { streamID in terminal.retainedCommands().first { $0.streamid == streamID }?.outputrow }
         let shift = (first ?? oldFirst) - oldFirst
-        terminal.jump(to:line[0]+shift)
-        terminal.selectRows((line[0]+shift)..<(line[1]+shift+1))
+        terminal.jump(to: line[0] + shift)
+        terminal.selectRows((line[0] + shift)..<(line[1] + shift + 1))
     }
     private func choose(_ index: Int) {
         guard marks.indices.contains(index) else { return }
         let id = marks[index].streamid
         let retained = terminal.retainedCommands()
-        guard let command = retained.first(where:{ $0.streamid == id }) else {
+        guard let command = retained.first(where: { $0.streamid == id }) else {
             notice = "The command has left scrollback."
             return
         }
         marks = retained
-        choice = command.started
-        terminal.jump(to:command)
+        choiceID = command.streamid
+        choiceStarted = command.started
+        fallbackMark = command
+        terminal.jump(to: command)
         capture()
     }
     private func copyAll() {
         if let current {
-            guard let command = terminal.retainedCommands().first(where:{ $0.streamid == current.streamid }) else {
+            guard let command = terminal.retainedCommands().first(where: { $0.streamid == current.streamid }) else {
                 copyToolText(snapshot)
                 notice = "Output expired. Copied the retained preview."
                 return
             }
-            copyToolText(terminal.output(of:command,limit:nil))
+            copyToolText(terminal.output(of: command, limit: nil))
         } else if let screen = terminal.screen {
-            copyToolText(terminal.capturedText(from:-screen.history,to:screen.rows - 1,limit:nil))
+            copyToolText(terminal.capturedText(from: -screen.history, to: screen.rows - 1, limit: nil))
         }
         notice = "Copied output"
     }
     var body: some View {
-        VStack {
-            if let current, let index = marks.firstIndex(of:current) {
-                HStack {
-                    Button { choose(index - 1) } label: { Image(systemName:"chevron.left") }.disabled(index == 0)
-                        .help("Previous command").accessibilityLabel("Previous command")
-                    Button { choose(index + 1) } label: { Image(systemName:"chevron.right") }.disabled(index == marks.count - 1)
-                        .help("Next command").accessibilityLabel("Next command")
-                    Text(current.text).font(.system(.body,design:.monospaced)).lineLimit(1).help(current.text)
+        VStack(alignment: .leading, spacing: 8) {
+            if let current {
+                let index = marks.firstIndex(of: current)
+                HStack(spacing: 6) {
+                    if let index {
+                        GTIconButton(symbol: "chevron.left", label: "Previous command", size: 24, symbolSize: 10.5) { choose(index - 1) }
+                            .disabled(index == 0)
+                        GTIconButton(symbol: "chevron.right", label: "Next command", size: 24, symbolSize: 10.5) { choose(index + 1) }
+                            .disabled(index == marks.count - 1)
+                    }
+                    Text(current.text)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(Color(nsColor: Chrome.text))
+                        .lineLimit(1)
+                        .help(current.text)
                     Spacer()
-                    Text(current.status).foregroundColor(current.failed ? .red : .secondary)
+                    Text(current.status)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(current.failed ? .red : Color(nsColor: Chrome.secondary))
                 }
             }
-            TextField("Search output", text: $query)
-                .focused($searching)
-                .onSubmit { if let first = terminal.search(query, rows:rows).first { go(first) } }
+            GTSearchField("Search output", text: $query) {
+                if !query.isEmpty {
+                    Text("\(matches.count)")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundColor(Color(nsColor: Chrome.secondary))
+                }
+            }
+            .onSubmit { if let first = terminal.search(query, rows: rows).first { go(first) } }
             if query.isEmpty {
                 GeometryReader { size in
-                    ScrollView([.vertical,.horizontal]) {
+                    ScrollView([.vertical, .horizontal]) {
                         Text(snapshot.isEmpty ? "No output recorded." : snapshot)
-                            .font(.system(.body,design:.monospaced)).textSelection(.enabled)
-                            .frame(minWidth:size.size.width,minHeight:size.size.height,alignment:.topLeading)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(snapshot.isEmpty ? Color(nsColor: Chrome.secondary) : Color(nsColor: Chrome.text))
+                            .textSelection(.enabled)
+                            .padding(10)
+                            .frame(minWidth: size.size.width, minHeight: size.size.height, alignment: .topLeading)
                     }
                 }
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: Chrome.panel)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(nsColor: Chrome.line), lineWidth: 1))
             } else {
-                List(matches, id: \.self) { line in
-                    Button { go(line) } label: {
-                        Text(terminal.capturedText(from: line[0], to: line[1])).font(.system(.body, design: .monospaced))
-                    }.buttonStyle(.plain)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(matches.enumerated()), id: \.offset) { idx, line in
+                            Button { go(line) } label: {
+                                Text(terminal.capturedText(from: line[0], to: line[1]))
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundColor(Color(nsColor: Chrome.text))
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(hoveredMatch == idx ? Color(nsColor: Chrome.hover) : .clear))
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { inside in
+                                if inside { hoveredMatch = idx } else if hoveredMatch == idx { hoveredMatch = nil }
+                            }
+                        }
+                    }
+                    .padding(6)
                 }
-                Text("\(matches.count) matching lines").foregroundStyle(.secondary)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: Chrome.panel)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(nsColor: Chrome.line), lineWidth: 1))
             }
-            if !notice.isEmpty { Text(notice).foregroundStyle(.secondary) }
-            HStack {
-                Button("Copy Output",action:copyAll).disabled(snapshot.isEmpty)
+            if !notice.isEmpty {
+                Text(notice).font(.system(size: 11.5)).foregroundColor(Color(nsColor: Chrome.secondary))
+            }
+            HStack(spacing: 6) {
+                Button("Copy Output", action: copyAll)
+                    .buttonStyle(.gtSecondaryCompact)
+                    .disabled(snapshot.isEmpty)
                 Spacer()
                 if let current {
                     Button("Jump") {
-                        guard terminal.retainedCommands().contains(where:{ $0.streamid == current.streamid }) else {
+                        guard terminal.retainedCommands().contains(where: { $0.streamid == current.streamid }) else {
                             notice = "The command has left scrollback."; return
                         }
                         close()
-                        if let mark = terminal.retainedCommands().first(where:{ $0.streamid == current.streamid }) {
-                            terminal.jump(to:mark)
+                        if let mark = terminal.retainedCommands().first(where: { $0.streamid == current.streamid }) {
+                            terminal.jump(to: mark)
                         }
                     }
-                    Button { copyToolText(current.text); notice = "Copied command" } label: { Image(systemName:"doc.on.doc") }
-                        .help("Copy command").accessibilityLabel("Copy command")
+                    .buttonStyle(.gtSecondaryCompact)
+                    GTIconButton(symbol: "doc.on.doc", label: "Copy command") {
+                        copyToolText(current.text); notice = "Copied command"
+                    }
                     Button("Insert") {
                         if terminal.insertCommand(current.text) { close() }
                         else { notice = "Wait for an idle shell before inserting a command." }
                     }
+                    .buttonStyle(.gtSecondaryCompact)
                     let task = current.failed ? "fix" : "explain"
-                    Button(task.capitalized) { showCommandAI(ctx:ctx,mode:task,command:current,captured:snapshot) }
+                    Button(task.capitalized) { showCommandAI(ctx: ctx, mode: task, command: current, captured: snapshot) }
+                        .buttonStyle(.gtPrimaryCompact)
                 }
             }
-        }.controlSize(.small).task(id: "\(choice):\(query)") {
+        }
+        .task(id: "\(choiceID ?? ""):\(choiceStarted):\(query)") {
             guard !query.isEmpty else { matches.removeAll(); return }
             try? await Task.sleep(nanoseconds: 140_000_000)
             if !Task.isCancelled { matches = terminal.search(query, rows: rows) }
-        }.onAppear {
+        }
+        .onAppear {
             guard !initialized else { return }
             initialized = true
             marks = terminal.retainedCommands()
             if let initial {
-                choice = initial.started
+                choiceID = initial.streamid
+                choiceStarted = initial.started
+                fallbackMark = initial
                 snapshot = initialText
                 rows = current.flatMap { terminal.commandRows($0) } ?? 0..<0
-            } else if let last = marks.last { choice = last.started; capture() }
-            else { capture(); notice = "No command markers yet. Showing terminal scrollback." }
-            searching = true
+            } else if let last = marks.last {
+                choiceID = last.streamid
+                choiceStarted = last.started
+                fallbackMark = last
+                capture()
+            } else {
+                capture()
+                notice = "No command markers yet. Showing terminal scrollback."
+            }
         }
     }
 }

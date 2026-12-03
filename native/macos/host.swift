@@ -47,10 +47,14 @@ struct HostPane: View {
     @State private var expandedActions = false
     @State private var generation = UUID()
     @State private var connectionError = ""
+    @State private var telemetryError = ""
     @State private var connected = false
     @State private var saveSection: Task<Void, Never>?
     @State private var info: ToolData
     @State private var telemetry: Telemetry
+    @State private var hoveredSection: String?
+    @State private var hoveredAction: String?
+    @State private var actionsHover = false
 
     init(ctx: ToolContext, info: ToolData = [:], samples: [ToolData]? = nil) {
         self.ctx = ctx
@@ -105,46 +109,83 @@ struct HostPane: View {
 
     private var actions: some View {
         Button { expandedActions.toggle() } label: {
-            Image(systemName: expandedActions ? "xmark" : "ellipsis").frame(width: 24, height: 24)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: expandedActions ? Chrome.hover : Chrome.raised)))
-        }.buttonStyle(.plain).help("Host actions").accessibilityLabel("Host actions")
+            Image(systemName: expandedActions ? "xmark" : "ellipsis")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(Color(nsColor: expandedActions || actionsHover ? Chrome.text : Chrome.secondary))
+                .frame(width: 26, height: 26)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color(nsColor: expandedActions || actionsHover ? Chrome.hover : Chrome.control)))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color(nsColor: Chrome.line), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .help("Host actions")
+        .accessibilityLabel("Host actions")
+        .onHover { actionsHover = $0 }
     }
 
     private func action(_ title: String, _ symbol: String, _ run: @escaping () -> Void) -> some View {
-        Button {
+        let hot = hoveredAction == title
+        return Button {
             expandedActions = false
             run()
         } label: {
-            VStack(spacing: 3) {
-                Image(systemName: symbol).font(.system(size: 14, weight: .medium))
-                Text(title).font(.system(size: 11, weight: .medium)).lineLimit(1)
-            }.frame(maxWidth: .infinity, minHeight: 38)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: Chrome.raised)))
-        }.buttonStyle(.plain)
+            VStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundColor(Color(nsColor: hot ? Chrome.accent : Chrome.text))
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(Color(nsColor: hot ? Chrome.text : Chrome.secondary))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color(nsColor: hot ? Chrome.hover : Chrome.raised)))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color(nsColor: Chrome.line), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside { hoveredAction = title } else if hoveredAction == title { hoveredAction = nil }
+        }
     }
 
     private func navigation(compact: Bool) -> some View {
         HStack(spacing: 2) {
             ForEach(Self.sections, id: \.self) { name in
+                let selected = section == name
+                let hot = hoveredSection == name
                 Button { section = name; expandedActions = false } label: {
                     Group {
                         if compact {
-                            let icon = ["Overview":"gauge", "Processes":"list.bullet", "Ports":"arrow.left.arrow.right"]
+                            let icon = ["Overview": "gauge", "Processes": "list.bullet", "Ports": "arrow.left.arrow.right"]
                             Image(systemName: icon[name] ?? "terminal").font(.system(size: 13, weight: .medium))
                         } else {
-                            Text(name).font(.system(size: 11.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
+                            Text(name).font(.system(size: 11.5, weight: selected ? .semibold : .medium)).lineLimit(1).minimumScaleFactor(0.85)
                         }
                     }
-                        .foregroundColor(Color(nsColor: section == name ? Chrome.text : Chrome.secondary))
-                        .padding(.horizontal, 3).frame(maxWidth: .infinity, minHeight: 24)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(section == name ? Color(nsColor: Chrome.hover) : .clear))
-                        .contentShape(Rectangle())
+                    .foregroundColor(Color(nsColor: selected || hot ? Chrome.text : Chrome.secondary))
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: .infinity, minHeight: 24)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(selected ? Color(nsColor: Chrome.hover) : (hot ? Color(nsColor: Chrome.hover).opacity(0.45) : .clear)))
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(selected ? Color(nsColor: Chrome.line) : .clear, lineWidth: 0.75))
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).help(name).accessibilityLabel(name).accessibilityAddTraits(section == name ? .isSelected : [])
+                .buttonStyle(.plain)
+                .help(name)
+                .accessibilityLabel(name)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .onHover { inside in
+                    if inside { hoveredSection = name } else if hoveredSection == name { hoveredSection = nil }
+                }
             }
         }
-        .padding(2).background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: Chrome.raised)))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: Chrome.line)))
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(nsColor: Chrome.control)))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color(nsColor: Chrome.line), lineWidth: 1))
     }
 
     var body: some View {
@@ -186,38 +227,61 @@ struct HostPane: View {
         .task(id: generation) {
             guard live else { return }
             connectionError = ""
-            connected = false
+            telemetryError = ""
             do {
-                if host != "local" { _ = try await ctx.client.rpc("connensure", ["connname":host, "logblockid":ctx.blockID]) }
+                if host != "local" { _ = try await ctx.client.rpc("connensure", ["connname": host, "logblockid": ctx.blockID]) }
                 connected = true
                 if let details = try? await ctx.client.rpc("remotehostinfo", NSNull(), route: route, timeoutMS: 9000) as? ToolData {
                     info = details
                 }
-            } catch { if !Task.isCancelled { connectionError = error.localizedDescription } }
+            } catch {
+                if !Task.isCancelled {
+                    connected = false
+                    connectionError = error.localizedDescription
+                }
+            }
         }
     }
 
     @ViewBuilder private func sectionView(width: CGFloat) -> some View {
-        if section == "Sessions" { Sessions(ctx: ctx, close: {}, all: false).padding(10) }
+        if section == "Sessions" { Sessions(ctx: ctx, close: {}, all: false, generation: generation).padding(10) }
         else if !connectionError.isEmpty {
-            VStack(spacing: 8) {
-                Text("Host data unavailable").fontWeight(.semibold)
-                Text(connectionError).lineLimit(4).help(connectionError).textSelection(.enabled).foregroundStyle(.secondary)
-                Button("Retry") { generation = UUID() }
-            }.padding(16)
-        } else if live && !connected { ProgressView().controlSize(.small).padding(16) }
-        else if section == "Processes" { ProcessPane(ctx: ctx, host: host, wide: width >= 490, compact: width < 300).padding(10) }
-        else if section == "Ports" { PortsPane(ctx: ctx, host: host).padding(10) }
+            VStack(spacing: 10) {
+                Text("Host data unavailable").font(.system(size: 13.5, weight: .semibold))
+                Text(connectionError).font(.system(size: 12)).lineLimit(4).help(connectionError).textSelection(.enabled).foregroundStyle(.secondary)
+                Button("Retry") { generation = UUID() }.buttonStyle(.gtSecondary)
+            }.padding(20)
+        } else if live && !connected {
+            GTLoadingState(symbol: "server.rack",
+                           title: host == "local" ? "Connecting to this Mac…" : "Connecting to \(host)…",
+                           detail: "Loading host telemetry and ports")
+        }
+        else if section == "Processes" { ProcessPane(ctx: ctx, host: host, wide: width >= 490, compact: width < 300, generation: generation).padding(10) }
+        else if section == "Ports" { PortsPane(ctx: ctx, host: host, generation: generation).padding(10) }
         else {
-            HostOverview(info: info, data: telemetry, width: width)
-                .task(id: generation) { if live { await watch() } }
+            VStack(spacing: 0) {
+                if !telemetryError.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11.5)).foregroundColor(.orange)
+                        Text(telemetryError).font(.system(size: 12)).lineLimit(2).foregroundColor(.orange)
+                        Spacer()
+                        Button("Retry") { telemetryError = ""; generation = UUID() }.buttonStyle(.gtSecondaryCompact)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                }
+                HostOverview(info: info, data: telemetry, width: width)
+                    .task(id: generation) { if live { await watch() } }
+            }
         }
     }
 
     private func watch() async {
         let watcher = UUID().uuidString
         let sub = ctx.client.observe("sysinfo", scope: host) { event in
-            if let sample = event["data"] as? ToolData { telemetry.record(sample) }
+            if let sample = event["data"] as? ToolData {
+                telemetryError = ""
+                telemetry.record(sample)
+            }
         }
         defer {
             ctx.client.removeObserver(sub)
@@ -232,7 +296,7 @@ struct HostPane: View {
                 _ = try await ctx.client.rpc("remotesysinfowatch", ["watcherid": watcher, "active": true], route: route, timeoutMS: 9000)
                 try await Task.sleep(nanoseconds: 10_000_000_000)
             }
-        } catch { if !Task.isCancelled { connectionError = error.localizedDescription } }
+        } catch { if !Task.isCancelled { telemetryError = error.localizedDescription } }
     }
 }
 
@@ -351,6 +415,8 @@ private struct HostOverview: View {
     let data: Telemetry
     let width: CGFloat
     @State private var selection: String?
+    @State private var hoveredShortcut: String?
+    @State private var hoveredCard: String?
     private var values: ToolData { data.values }
     private var sidebar: Bool { width >= 840 }
     private var accent: Color { Color(nsColor: Chrome.accent) }
@@ -434,7 +500,7 @@ private struct HostOverview: View {
                         }
                         grid(resources, columns: 2)
                         if data.samples.isEmpty {
-                            ProgressView("Waiting for host metrics…").controlSize(.small).frame(maxWidth: .infinity)
+                            GTLoadingState(symbol: "gauge", title: "Waiting for host metrics…")
                         } else if all.isEmpty {
                             Text("No host metrics available").foregroundColor(secondary)
                         }
@@ -456,9 +522,11 @@ private struct HostOverview: View {
     }
 
     private func shortcut(_ item: Resource?, active: Bool) -> some View {
-        Button { selection = item?.id } label: {
+        let key = item?.id ?? "__summary__"
+        let hot = hoveredShortcut == key
+        return Button { selection = item?.id } label: {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: item?.icon ?? "square.grid.2x2.fill").foregroundColor(secondary).frame(width: 14)
+                Image(systemName: item?.icon ?? "square.grid.2x2.fill").foregroundColor(active ? accent : secondary).frame(width: 14)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(item?.title ?? "Summary").fontWeight(.semibold)
@@ -472,10 +540,15 @@ private struct HostOverview: View {
                 }
             }
             .padding(9)
-            .background(RoundedRectangle(cornerRadius: 8).fill(active ? Color(nsColor: Chrome.hover) : .clear))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(active ? Color(nsColor: Chrome.hover) : (hot ? Color(nsColor: Chrome.hover).opacity(0.55) : .clear)))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .onHover { inside in
+            if inside { hoveredShortcut = key } else if hoveredShortcut == key { hoveredShortcut = nil }
+        }
     }
 
     private func summary(_ item: Resource) -> String {
@@ -489,14 +562,22 @@ private struct HostOverview: View {
     }
 
     private func card(_ item: Resource, expanded: Bool) -> some View {
-        VStack(alignment: .leading, spacing: width < 630 ? 8 : 10) {
+        let hot = hoveredCard == item.id
+        return VStack(alignment: .leading, spacing: width < 630 ? 8 : 10) {
             Button { selection = expanded ? nil : item.id } label: {
                 HStack(spacing: 9) {
                     Image(systemName: item.icon).font(.system(size: 13, weight: .semibold)).foregroundColor(accent)
                         .frame(width: 27, height: 27)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(accent.opacity(0.12)))
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(accent.opacity(0.12)))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title).font(.system(size: 13, weight: .semibold))
+                        HStack(spacing: 4) {
+                            Text(item.title).font(.system(size: 13, weight: .semibold))
+                            if hot {
+                                Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "chevron.right")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundColor(secondary)
+                            }
+                        }
                         if !item.subtitle.isEmpty && item.id != "disks" {
                             Text(item.subtitle).font(.system(size: 11)).foregroundColor(secondary)
                                 .lineLimit(expanded ? 3 : 1).help(item.subtitle)
@@ -506,11 +587,16 @@ private struct HostOverview: View {
                         Text(item.value).font(.system(size: 20, weight: .semibold)).foregroundColor(accent)
                     }
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).help(expanded ? "Back to summary" : "View " + item.title)
+            }
+            .buttonStyle(.plain)
+            .help(expanded ? "Back to summary" : "View " + item.title)
+            .onHover { inside in
+                if inside { hoveredCard = item.id } else if hoveredCard == item.id { hoveredCard = nil }
+            }
             if item.id != "disks" {
                 Sparkline(samples: data.samples, key: item.id, expanded: expanded)
             }
-            if let gpu = item.gpu { graphicsDetails(gpu, expanded: expanded) }
+            if let gpu = item.gpu { graphicsDetails(gpu, id: item.id, expanded: expanded) }
             else if item.id == "cpu" { processor }
             else if item.id == "memory" { memory }
             else if item.id == "network" {
@@ -522,8 +608,9 @@ private struct HostOverview: View {
         }
         .padding(width >= 680 ? 14 : 11)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 11).fill(Color(nsColor: Chrome.raised)))
-        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(line))
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(nsColor: Chrome.raised)))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
+            .strokeBorder(hot ? accent.opacity(0.45) : line, lineWidth: 1))
     }
 
     private func meter(_ percentage: Double, color: Color) -> some View {
@@ -541,7 +628,7 @@ private struct HostOverview: View {
         }.lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder private func graphicsDetails(_ gpu: ToolData, expanded: Bool) -> some View {
+    @ViewBuilder private func graphicsDetails(_ gpu: ToolData, id: String, expanded: Bool) -> some View {
         HStack(alignment: .top, spacing: 8) {
             if number(gpu["memused"]) != nil {
                 stat("Memory", capacity(gpu["memused"], gpu["memtotal"], bytes: true),
@@ -575,8 +662,8 @@ private struct HostOverview: View {
                 }
             }
             if !expanded, rows.count > 4 {
-                Button("Show all \(rows.count) processes") { selection = "GPU \(gpu["index"] as? Int ?? 0)" }
-                    .buttonStyle(.plain).foregroundColor(accent)
+                Button("Show all \(rows.count) processes") { selection = id }
+                    .buttonStyle(.gtGhostCompact)
             }
         }
     }
@@ -646,6 +733,7 @@ private struct ProcessPane: View {
     let host: String
     let wide: Bool
     let compact: Bool
+    var generation = UUID()
     @State private var query = ""
     @State private var sort = "cpu"
     @State private var descending = true
@@ -683,103 +771,119 @@ private struct ProcessPane: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            if !compact { column("PID", "pid").frame(width: 44, alignment: .leading) }
+            if !compact { column("PID", "pid").frame(width: 48, alignment: .leading) }
             column("Command", "command").frame(maxWidth: .infinity, alignment: .leading)
             if wide { column("User", "user").frame(width: 74, alignment: .leading) }
-            column("CPU", "cpu").frame(width: 49, alignment: .trailing)
-            column("Memory", "mem").frame(width: 61, alignment: .trailing)
+            column("CPU", "cpu").frame(width: 52, alignment: .trailing)
+            column("Memory", "mem").frame(width: 64, alignment: .trailing)
         }
         .font(.system(size: 10.5, weight: .semibold)).lineLimit(1)
-        .padding(7).background(Color(nsColor: Chrome.raised))
+        .padding(.horizontal, 9).padding(.vertical, 7)
+        .background(Color(nsColor: Chrome.raised))
+        .overlay(alignment: .bottom) { Color(nsColor: Chrome.subtleLine).frame(height: 1) }
     }
 
     private func process(_ row: ToolData) -> some View {
         let pid = row["pid"] as? Int
         let command = row["command"] as? String ?? "—"
+        let isHovered = pid != nil && hovered == pid
         return HStack(spacing: 6) {
-            if !compact { Text(metric(pid, "")).foregroundColor(secondary).frame(width: 44, alignment: .leading) }
+            if !compact { Text(metric(pid, "")).foregroundColor(secondary).frame(width: 48, alignment: .leading) }
             Text(command).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
                 .help("PID " + metric(pid, "") + " · " + command)
             if wide {
                 Text(row["user"] as? String ?? "—").foregroundColor(secondary).frame(width: 74, alignment: .leading)
             }
-            Text(hasCPU ? metric(row["cpu"], decimals: 1) : "—").frame(width: 49, alignment: .trailing)
-            Text(capacity(row["mem"], bytes: true)).frame(width: 61, alignment: .trailing)
+            Text(hasCPU ? metric(row["cpu"], decimals: 1) : "—").frame(width: 52, alignment: .trailing)
+            Text(capacity(row["mem"], bytes: true)).frame(width: 64, alignment: .trailing)
         }
-        .font(.system(size: 11)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.86)
-        .padding(.horizontal, 7).frame(height: 26)
-        .background(hovered == pid ? Color(nsColor: Chrome.hover) : .clear)
+        .font(.system(size: 11.5)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.86)
+        .padding(.horizontal, 9).frame(height: 28)
+        .background(isHovered ? Color(nsColor: Chrome.hover) : .clear)
         .contentShape(Rectangle()).onHover { active in
+            guard let pid else { return }
             if active { hovered = pid }
             else if hovered == pid { hovered = nil }
         }.contextMenu {
             Button("Copy Command") { copyToolText(command) }
-            ForEach(["SIGTERM","SIGINT","SIGHUP","SIGKILL"], id: \.self) { name in
+            ForEach(["SIGTERM", "SIGINT", "SIGHUP", "SIGKILL"], id: \.self) { name in
                 Button(name + "…") { signal(row, name: name) }.disabled((pid ?? 0) <= 1)
             }
         }
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundColor(secondary)
-                TextField("Search processes", text: $query).textFieldStyle(.plain)
-                if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).foregroundColor(secondary).help("Clear search")
+        VStack(spacing: 10) {
+            HStack(spacing: 7) {
+                GTSearchField("Search processes", text: $query) {
+                    if loading { GTSpinner(size: 12) }
+                    else { Text(String(total)).font(.system(size: 11).monospacedDigit()).foregroundColor(secondary) }
                 }
-                if loading { ProgressView().controlSize(.small) }
-                else { Text(String(total)).foregroundColor(secondary).monospacedDigit() }
+                GTIconButton(symbol: "arrow.clockwise", label: "Refresh processes", size: 28, symbolSize: 12) {
+                    error = ""; refresh = UUID()
+                }
             }
-            .font(.system(size: 12)).padding(7)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: Chrome.raised)))
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(nsColor: Chrome.line)))
             if !error.isEmpty {
-                HStack {
-                    Text(error).lineLimit(3).help(error).textSelection(.enabled).foregroundStyle(.orange)
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11.5)).foregroundColor(.orange)
+                    Text(error).font(.system(size: 12)).lineLimit(3).help(error).textSelection(.enabled).foregroundColor(.orange)
                     Spacer()
-                    Button("Refresh") { refresh = UUID() }.controlSize(.small)
+                    Button("Retry") { error = ""; refresh = UUID() }.buttonStyle(.gtSecondaryCompact)
                 }
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.orange.opacity(0.1)))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.orange.opacity(0.3), lineWidth: 1))
             }
             ScrollView {
                 LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                     Section(header: header) {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in process(row) }
+                        if loading && rows.isEmpty {
+                            GTSkeletonList(rows: 6, rowHeight: 30)
+                        } else {
+                            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in process(row) }
+                        }
                         if rows.isEmpty && !loading && error.isEmpty {
                             Text(query.isEmpty ? "No processes to show" : "No matching processes")
-                                .foregroundStyle(.secondary).padding(10)
+                                .font(.system(size: 12.5)).foregroundStyle(.secondary).padding(14)
                         }
-                        if total > limit { Button("Show More (\(total) matches)") { limit += 100 }.padding(7) }
+                        if total > limit {
+                            Button("Show More (\(total) matches)") { limit += 100 }
+                                .buttonStyle(.gtSecondaryCompact)
+                                .padding(10)
+                        }
                     }
                 }
-            }.clipShape(RoundedRectangle(cornerRadius: 7))
-        }.onChange(of: query) { _ in limit = 100 }
-        .task(id: "\(refresh),\(sort),\(descending),\(limit),\(query)") {
+            }
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: Chrome.raised)))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(nsColor: Chrome.line), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .onChange(of: query) { _ in limit = 100 }
+        .task(id: "\(refresh.uuidString),\(generation.uuidString),\(sort),\(descending),\(limit),\(query)") {
             loading = true
             error = ""
-            do {
-                if !query.isEmpty { try await Task.sleep(nanoseconds: 200_000_000) }
-                let widget = UUID().uuidString
-                defer { Task { _ = try? await ctx.client.rpc("remoteprocesslist", ["widgetid":widget,"release":true], route:route) } }
-                while !Task.isCancelled {
+            if !query.isEmpty { try? await Task.sleep(nanoseconds: 200_000_000) }
+            guard !Task.isCancelled else { return }
+            let widget = UUID().uuidString
+            defer { Task { _ = try? await ctx.client.rpc("remoteprocesslist", ["widgetid": widget, "release": true], route: route) } }
+            while !Task.isCancelled {
+                do {
                     let result = try await ctx.client.rpc("remoteprocesslist",
-                        ["widgetid":widget, "interval":2000, "limit":limit, "textsearch":query,
-                         "sortby":sort, "sortdesc":descending], route:route, timeoutMS:8000) as? ToolData
+                        ["widgetid": widget, "interval": 2000, "limit": limit, "textsearch": query,
+                         "sortby": sort, "sortdesc": descending], route: route, timeoutMS: 8000) as? ToolData
                     try Task.checkCancellation()
                     rows = result?["processes"] as? [ToolData] ?? []
                     hasCPU = result?["hascpu"] as? Bool ?? rows.contains { (number($0["cpu"]) ?? 0) > 0 }
                     total = result?["filteredcount"] as? Int ?? rows.count
+                    error = ""
                     loading = false
-                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                } catch {
+                    if !Task.isCancelled {
+                        loading = false
+                        self.error = error.localizedDescription
+                    }
                 }
-            } catch {
-                if !Task.isCancelled {
-                    loading = false
-                    rows = []
-                    total = 0
-                    self.error = error.localizedDescription
-                }
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
     }

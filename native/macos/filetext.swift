@@ -17,6 +17,21 @@ enum FileText {
         return start
     }
 
+    static func positionSuffix(in path: String) -> Range<String.Index>? {
+        path.range(of: #":[0-9]+(?::[0-9]+)?$"#, options: .regularExpression)
+    }
+
+    static func sourceOffset(_ position: String, in text: NSString) -> Int? {
+        let parts = position.split(separator: ":", maxSplits: 1)
+        guard let first = parts.first, let line = Int(first),
+              let start = lineStart(line, in: text) else { return nil }
+        guard parts.count == 2, let column = Int(parts[1]), column > 1 else { return start }
+        var end = start
+        text.getLineStart(nil, end: nil, contentsEnd: &end, for: NSRange(location: start, length: 0))
+        let content = text.substring(with: NSRange(location: start, length: end - start))
+        return start + content.prefix(column - 1).utf16.count
+    }
+
     static let markdownLimit = 512 * 1024
 
     // Foundation parses block structure into presentation intents. TextKit needs

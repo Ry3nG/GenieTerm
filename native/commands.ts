@@ -1,17 +1,17 @@
 // Copyright 2026, GenieTerm. Apache-2.0.
 
-import { makeCompletionAcceptSequence } from "@/app/view/term/completion/accept";
-import { TermCompletionService } from "@/app/view/term/completion/completion-service";
-import { makeFigStaticCompletionProvider } from "@/app/view/term/completion/fig-static-provider";
-import { makeFileCompletionProvider } from "@/app/view/term/completion/file-provider";
-import { makeHelpFallbackCompletionProvider } from "@/app/view/term/completion/help-provider";
-import { makeHistoryCompletionProvider } from "@/app/view/term/completion/history-provider";
-import { makePathCommandCompletionProvider } from "@/app/view/term/completion/path-provider";
-import { makePowerShellParameterCompletionProvider } from "@/app/view/term/completion/powershell-provider";
-import { buildCompletionContext } from "@/app/view/term/completion/tokenizer";
-import { normalizeShellName, normalizeShellType } from "@/app/view/term/completion/types";
-export { isLikelyNaturalLanguageCommand } from "@/app/view/term/command-language";
-export { classifyCommandRisk, commandHasHiddenCharacters } from "@/app/view/term/command-risk";
+import { makeCompletionAcceptSequence } from "./web/term/completion/accept";
+import { TermCompletionService } from "./web/term/completion/completion-service";
+import { makeFigStaticCompletionProvider } from "./web/term/completion/fig-static-provider";
+import { makeFileCompletionProvider } from "./web/term/completion/file-provider";
+import { makeHelpFallbackCompletionProvider } from "./web/term/completion/help-provider";
+import { makeHistoryCompletionProvider } from "./web/term/completion/history-provider";
+import { makePathCommandCompletionProvider } from "./web/term/completion/path-provider";
+import { makePowerShellParameterCompletionProvider } from "./web/term/completion/powershell-provider";
+import { buildCompletionContext } from "./web/term/completion/tokenizer";
+import { normalizeShellName, normalizeShellType } from "./web/term/completion/types";
+export { isLikelyNaturalLanguageCommand } from "./web/term/command-language";
+export { classifyCommandRisk, commandHasHiddenCharacters } from "./web/term/command-risk";
 
 declare function loadSpecJSON(command: string): string;
 declare function hasSpec(command: string): boolean;

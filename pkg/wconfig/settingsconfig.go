@@ -48,18 +48,20 @@ type SettingsType struct {
 	AppDisableCtrlShiftDisplay    bool           `json:"app:disablectrlshiftdisplay,omitempty"`
 	AppFocusFollowsCursor         string         `json:"app:focusfollowscursor,omitempty" jsonschema:"enum=off,enum=on,enum=term"`
 	AppTabBar                     string         `json:"app:tabbar,omitempty" jsonschema:"enum=top,enum=left"`
-	AppTheme                      string         `json:"app:theme,omitempty" jsonschema:"enum=dark,enum=light"`
+	AppTheme                      string         `json:"app:theme,omitempty" jsonschema:"enum=dark,enum=light,enum=system"`
 	AppIcon                       string         `json:"app:icon,omitempty" jsonschema:"enum=default,enum=black,enum=white"`
 	AppKeybindings                map[string]any `json:"app:keybindings,omitempty"`
 	AppHideTabBar                 bool           `json:"app:hidetabbar,omitempty"`
 	AppHideSidebar                bool           `json:"app:hidesidebar,omitempty"`
-	AppRightClickPaste            bool           `json:"app:rightclickpaste,omitempty"`
+	AppRightClickPaste            bool           `json:"app:rightclickpaste"`
 
 	TermClear                  bool     `json:"term:*,omitempty"`
 	TermFontSize               float64  `json:"term:fontsize,omitempty"`
 	TermFontFamily             string   `json:"term:fontfamily,omitempty"`
+	TermLineHeight             *float64 `json:"term:lineheight,omitempty"`
+	TermLigatures              *bool    `json:"term:ligatures,omitempty"`
 	TermPresentation           string   `json:"term:presentation,omitempty" jsonschema:"enum=semantic,enum=classic"`
-	TermCommandComposer        bool     `json:"term:commandcomposer,omitempty"`
+	TermCommandComposer        bool     `json:"term:commandcomposer"`
 	TermTheme                  string   `json:"term:theme,omitempty"`
 	TermDisableWebGl           bool     `json:"term:disablewebgl,omitempty"`
 	TermLocalShellPath         string   `json:"term:localshellpath,omitempty"`
@@ -82,7 +84,7 @@ type SettingsType struct {
 	TermShowSplitButtons       bool     `json:"term:showsplitbuttons,omitempty"`
 	TermTrimTrailingWhitespace *bool    `json:"term:trimtrailingwhitespace,omitempty"`
 
-	EditorMinimapEnabled      bool    `json:"editor:minimapenabled,omitempty"`
+	EditorMinimapEnabled      bool    `json:"editor:minimapenabled"`
 	EditorStickyScrollEnabled bool    `json:"editor:stickyscrollenabled,omitempty"`
 	EditorWordWrap            bool    `json:"editor:wordwrap,omitempty"`
 	EditorFontSize            float64 `json:"editor:fontsize,omitempty"`
@@ -101,9 +103,9 @@ type SettingsType struct {
 	WebDefaultSearch       string `json:"web:defaultsearch,omitempty"`
 
 	AutoUpdateClear         bool    `json:"autoupdate:*,omitempty"`
-	AutoUpdateEnabled       bool    `json:"autoupdate:enabled,omitempty"`
+	AutoUpdateEnabled       bool    `json:"autoupdate:enabled"`
 	AutoUpdateIntervalMs    float64 `json:"autoupdate:intervalms,omitempty"`
-	AutoUpdateInstallOnQuit bool    `json:"autoupdate:installonquit,omitempty"`
+	AutoUpdateInstallOnQuit bool    `json:"autoupdate:installonquit"`
 	AutoUpdateChannel       string  `json:"autoupdate:channel,omitempty"`
 
 	MarkdownFontSize      float64 `json:"markdown:fontsize,omitempty"`
@@ -128,21 +130,21 @@ type SettingsType struct {
 	WindowReducedMotion                 bool     `json:"window:reducedmotion,omitempty"`
 	WindowTileGapSize                   *int64   `json:"window:tilegapsize,omitempty"`
 	WindowShowMenuBar                   bool     `json:"window:showmenubar,omitempty"`
-	WindowNativeTitleBar                bool     `json:"window:nativetitlebar,omitempty"`
+	WindowNativeTitleBar                bool     `json:"window:nativetitlebar"`
 	WindowDisableHardwareAcceleration   bool     `json:"window:disablehardwareacceleration,omitempty"`
 	WindowMaxTabCacheSize               int      `json:"window:maxtabcachesize,omitempty"`
 	WindowMagnifiedBlockOpacity         *float64 `json:"window:magnifiedblockopacity,omitempty"`
 	WindowMagnifiedBlockSize            *float64 `json:"window:magnifiedblocksize,omitempty"`
 	WindowMagnifiedBlockBlurPrimaryPx   *int64   `json:"window:magnifiedblockblurprimarypx,omitempty"`
 	WindowMagnifiedBlockBlurSecondaryPx *int64   `json:"window:magnifiedblockblursecondarypx,omitempty"`
-	WindowConfirmClose                  bool     `json:"window:confirmclose,omitempty"`
-	WindowSaveLastWindow                bool     `json:"window:savelastwindow,omitempty"`
+	WindowConfirmClose                  bool     `json:"window:confirmclose"`
+	WindowSaveLastWindow                bool     `json:"window:savelastwindow"`
 	WindowDimensions                    string   `json:"window:dimensions,omitempty"`
 	WindowZoom                          *float64 `json:"window:zoom,omitempty"`
 
 	ConnClear                bool    `json:"conn:*,omitempty"`
 	ConnAskBeforeWshInstall  *bool   `json:"conn:askbeforewshinstall,omitempty"`
-	ConnWshEnabled           bool    `json:"conn:wshenabled,omitempty"`
+	ConnWshEnabled           bool    `json:"conn:wshenabled"`
 	ConnLocalHostnameDisplay *string `json:"conn:localhostdisplayname,omitempty"`
 
 	DebugClear               bool `json:"debug:*,omitempty"`
@@ -693,6 +695,12 @@ func convertJsonNumber(num json.Number, ctype reflect.Type) (interface{}, error)
 	if ctype.Kind() == reflect.Pointer {
 		ctype = ctype.Elem()
 	}
+	if reflect.Int == ctype.Kind() {
+		if ival, err := num.Int64(); err == nil {
+			return int(ival), nil
+		}
+		return nil, fmt.Errorf("invalid number for int: %s", num)
+	}
 	if reflect.Int64 == ctype.Kind() {
 		if ival, err := num.Int64(); err == nil {
 			return ival, nil
@@ -712,6 +720,9 @@ func convertJsonNumber(num json.Number, ctype reflect.Type) (interface{}, error)
 }
 
 func SetBaseConfigValue(toMerge waveobj.MetaMapType) error {
+	configWriteLock.Lock()
+	defer configWriteLock.Unlock()
+
 	m, cerrs := ReadWaveHomeConfigFile(SettingsFile)
 	if len(cerrs) > 0 {
 		return fmt.Errorf("error reading config file: %v", cerrs[0])
@@ -746,7 +757,7 @@ func SetBaseConfigValue(toMerge waveobj.MetaMapType) error {
 			m[configKey] = val
 		}
 	}
-	return WriteWaveHomeConfigFile(SettingsFile, m)
+	return writeWaveHomeConfigFileLocked(SettingsFile, m)
 }
 
 func SetConnectionsConfigValue(connName string, toMerge waveobj.MetaMapType) error {

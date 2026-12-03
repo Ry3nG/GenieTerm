@@ -3,359 +3,310 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>GenieTerm — Your terminal, across machines</title>
+    <title>GenieTerm — Native macOS terminal</title>
     <meta
       name="description"
-      content="Keep SSH sessions running when you disconnect, edit remote files and review AI suggestions in one workspace. Download GenieTerm Desktop for Mac, Windows or Linux."
+      content="Native macOS terminal built with Rust and AppKit for local shells, durable SSH sessions, remote files, GPU host monitoring, and Command AI."
     />
     <meta name="theme-color" content="#101010" />
-    <meta property="og:title" content="GenieTerm — Your terminal, across machines" />
+    <meta property="og:title" content="GenieTerm — Native macOS terminal" />
     <meta
       property="og:description"
-      content="Keep SSH sessions running when you disconnect. Edit remote files and review AI suggestions in one workspace. Free and open source for Mac, Windows and Linux."
+      content="Native macOS terminal built with Rust and AppKit for local shells, durable SSH sessions, remote files, GPU host monitoring, and Command AI."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://ry3ng.github.io/GenieTerm/" />
-    <meta property="og:image" content="https://ry3ng.github.io/GenieTerm/media/overview.jpg?v=1.8.1" />
+    <meta property="og:image" content="https://ry3ng.github.io/GenieTerm/img/native/workspace-dark.webp?v=2.0.0" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="canonical" href="https://ry3ng.github.io/GenieTerm/" />
     <link rel="icon" href="img/logo.svg" type="image/svg+xml" />
-    <link rel="preload" href="media/overview.webp?v=1.8.1" as="image" fetchpriority="high" />
+    <link rel="preload" href="img/native/workspace-dark.webp" as="image" fetchpriority="high" />
     <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="home.css?v=1.8.1" />
-    <script src="home.js?v=1.8.1" type="module"></script>
+    <link rel="stylesheet" href="home.css?v=2.0.0" />
+    <script src="home.js?v=2.0.0" type="module"></script>
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>
     <header class="site-header wrap">
-      <a class="brand" href="#" aria-label="GenieTerm home"
-        ><img src="img/logo.svg" width="35" height="35" alt="" />
+      <a class="brand" href="#" aria-label="GenieTerm home">
+        <img src="img/logo.svg" width="32" height="32" alt="" />
         <span>GenieTerm</span>
       </a>
       <nav aria-label="Main navigation">
-        <a class="github-action" href="https://github.com/Ry3nG/GenieTerm" aria-label="GitHub"
-          ><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+        <a class="nav-link" href="#features">Features</a>
+        <a class="nav-link" href="#interface">Views</a>
+        <a class="github-action" href="https://github.com/Ry3nG/GenieTerm" aria-label="GitHub">
+          <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
             <path
               d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656"
-            /></svg
-        ></a>
+            />
+          </svg>
+        </a>
         <a class="nav-download" href="#download">Download ↓</a>
       </nav>
     </header>
+
     <main id="main">
-      <section class="launchpad wrap" aria-label="Meet GenieTerm">
-        <div class="launch-heading">
-          <h1>Your terminal, across machines.</h1>
+      <section class="hero wrap" aria-label="GenieTerm">
+        <div class="hero-copy">
+          <h1>Your terminal, native on Mac.</h1>
           <p>
-            Keep SSH sessions running when you disconnect. Edit remote files, monitor hosts and review AI suggestions in
-            the same workspace.
+            Built with Rust and AppKit for local shells and remote Linux, macOS, and Windows machines—bringing durable
+            SSH, remote file editing, GPU host telemetry, and Command AI into one workspace.
           </p>
+          <div class="hero-actions">
+            <a
+              class="primary-download"
+              data-primary-dmg
+              href="https://github.com/Ry3nG/GenieTerm/releases/download/v2.0.0/GenieTerm-darwin-arm64-2.0.0.dmg"
+              >Download for macOS ↓</a
+            >
+            <a class="release-link" href="https://github.com/Ry3nG/GenieTerm/releases/tag/v2.0.0"
+              ><span data-version>v2.0.0</span> ↗</a
+            >
+          </div>
         </div>
-        <div class="launch-grid">
-          <div class="film-shell">
-            <div class="film-poster">
-              <video
-                data-film
-                controls
-                playsinline
-                preload="none"
-                poster="media/overview.webp?v=1.8.1"
-                aria-label="GenieTerm product film"
-              >
-                <source src="media/overview.mp4?v=1.8.1" type="video/mp4" /></video
-              ><button type="button" class="film-play" data-play-film hidden>
-                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-                  <path d="m8 4 12 8-12 8Z" fill="currentColor" /></svg
-                ><span>Watch the film · 1:43</span>
-              </button>
+
+        <div class="hero-stage">
+          <div class="stage-bar">
+            <div class="appearance-toggle" data-appearance-toggle role="group" aria-label="Appearance">
+              <button type="button" data-theme="dark" aria-pressed="true">Dark</button>
+              <button type="button" data-theme="light" aria-pressed="false">Light</button>
+              <button type="button" data-theme="sidebar" aria-pressed="false">Left tabs</button>
             </div>
           </div>
+          <img
+            src="img/native/workspace-dark.webp"
+            data-workspace-img
+            width="1512"
+            height="949"
+            alt="GenieTerm native macOS workspace with split Rust terminals and an NVIDIA H100 remote host monitor"
+          />
+        </div>
+
+        <dl class="facts" aria-label="Measured on Apple M3 Pro">
+          <div>
+            <dt>1 shell idle · M3 Pro</dt>
+            <dd>55 MiB</dd>
+          </div>
+          <div>
+            <dt>10 shells idle · M3 Pro</dt>
+            <dd>83 MiB</dd>
+          </div>
+          <div>
+            <dt>200k lines to parser reply</dt>
+            <dd>41 ms</dd>
+          </div>
+          <div>
+            <dt>Apple silicon</dt>
+            <dd>macOS 13+</dd>
+          </div>
+        </dl>
+        <p class="benchmark-note">
+          Medians from three local runs on an M3 Pro. Output timing ends at the terminal’s cursor-position reply.
+          <a
+            href="https://github.com/Ry3nG/GenieTerm/blob/main/docs/architecture/native-terminal.md#benchmark-methodology"
+            >Measurement details ↗</a
+          >
+        </p>
+      </section>
+
+      <section class="features-section wrap" id="features" aria-label="Features">
+        <div class="feature-grid">
+          <article class="feature-item">
+            <h2>Rust &amp; CoreText Engine</h2>
+            <p>
+              Runs on <code>alacritty_terminal</code> with cached ASCII glyph batching, pixel-aligned box drawing and
+              Braille charts, colored LSP undercurls, Kitty keyboard encoding (<code>CSI u</code>), wide CJK/emoji
+              cursors, and 10,000-line default scrollback.
+            </p>
+          </article>
+
+          <article class="feature-item">
+            <h2>Native macOS Workspace</h2>
+            <p>
+              Tile splits horizontally or vertically, switch between top and left tab bars, jump the prompt cursor with
+              <code>⌥</code>-click, select columns with <code>⌥</code>-drag, open <code>⌘</code>-clicked links and file
+              paths, pinch to zoom, and toggle Dark or Light themes instantly.
+            </p>
+          </article>
+
+          <article class="feature-item">
+            <h2>Durable SSH Sessions</h2>
+            <p>
+              Keep shells and long-running coding agents alive on Linux, macOS, and Windows hosts across laptop sleep
+              and network changes. The bundled <code>genie</code> helper buffers output and reattaches cleanly when you
+              return.
+            </p>
+          </article>
+
+          <article class="feature-item">
+            <h2>Remote Files &amp; Editor</h2>
+            <p>
+              Browse local and SSH directories, preview Markdown and CSV tables, drag-transfer files between machines,
+              and edit inline with fast TextKit or on-demand Monaco.
+            </p>
+          </article>
+
+          <article class="feature-item">
+            <h2>Host Monitor &amp; Port Forwarding</h2>
+            <p>
+              Watch NVIDIA GPUs, VRAM processes, per-core CPU load, memory, disks, and live process tables on any
+              connected machine, and forward remote listening ports to localhost in one click.
+            </p>
+          </article>
+
+          <article class="feature-item">
+            <h2>Command AI</h2>
+            <p>
+              Compose, fix, and explain commands in a dock beneath your prompt using OpenAI-compatible, Anthropic,
+              Ollama, Codex, or Claude Code engines, with a full preview of the exact context before sending.
+            </p>
+          </article>
         </div>
       </section>
 
-      <section class="interface-section wrap" id="interface" aria-labelledby="interface-title">
-        <div class="section-heading">
-          <div>
-            <h2 id="interface-title">Inside GenieTerm Desktop</h2>
-          </div>
-        </div>
+      <section class="interface-section wrap" id="interface" aria-label="Views">
         <div class="interface-deck">
-          <div class="view-tabs" role="tablist" aria-label="Product views">
+          <div class="view-tabs" role="tablist" aria-label="Workspace views">
             <button
-              disabled
+              type="button"
               role="tab"
-              id="tab-terminal"
-              data-view="terminal"
+              id="tab-ports"
+              data-view="ports"
               aria-selected="true"
-              aria-controls="ui-panel"
+              aria-controls="panel-ports"
+              tabindex="0"
             >
-              Terminal
+              Ports
             </button>
             <button
-              disabled
-              role="tab"
-              id="tab-files"
-              data-view="files"
-              aria-selected="false"
-              aria-controls="ui-panel"
-              tabindex="-1"
-            >
-              Files
-            </button>
-            <button
-              disabled
-              role="tab"
-              id="tab-host"
-              data-view="host"
-              aria-selected="false"
-              aria-controls="ui-panel"
-              tabindex="-1"
-            >
-              Host
-            </button>
-            <button
-              disabled
+              type="button"
               role="tab"
               id="tab-ai"
               data-view="ai"
               aria-selected="false"
-              aria-controls="ui-panel"
+              aria-controls="panel-ai"
               tabindex="-1"
             >
               Command AI
             </button>
+            <button
+              type="button"
+              role="tab"
+              id="tab-settings"
+              data-view="settings"
+              aria-selected="false"
+              aria-controls="panel-settings"
+              tabindex="-1"
+            >
+              Settings
+            </button>
           </div>
-          <p class="demo-note" id="demo-note">Reconnect to a durable SSH session and pick up where you left off.</p>
           <div
-            class="ui-panel"
-            id="ui-panel"
+            class="ui-panel native-stage"
+            id="panel-ports"
+            data-view-pane="ports"
             role="tabpanel"
-            aria-labelledby="tab-terminal"
-            aria-describedby="demo-note"
+            aria-labelledby="tab-ports"
             tabindex="0"
           >
-            <div class="terminal-pair" data-terminal-pair>
-              <figure>
-                <figcaption>Connection interrupted</figcaption>
-                <img
-                  src="img/ui/terminal.svg"
-                  loading="lazy"
-                  width="540"
-                  height="560"
-                  alt="The agent conversation while the SSH connection is interrupted"
-                />
-              </figure>
-              <figure>
-                <figcaption>Reconnected</figcaption>
-                <img
-                  src="img/ui/terminal-reattached.svg"
-                  loading="lazy"
-                  width="540"
-                  height="560"
-                  alt="The same agent conversation after reconnecting, with its edits and tests complete"
-                />
-              </figure>
-            </div>
-            <div
-              class="ui-render"
-              tabindex="0"
-              aria-label="File browser example, scroll sideways"
-              data-static-view
-              hidden
-            >
-              <img
-                src="img/ui/files.svg"
-                data-ui-image
-                width="1344"
-                height="560"
-                loading="lazy"
-                alt="GenieTerm's file browser"
-              />
-            </div>
-            <iframe
-              class="live-interface"
-              data-live-host
-              hidden
-              title="Host"
-              data-src="demo/?view=host"
+            <h2 class="fallback-heading">Ports</h2>
+            <p class="view-caption">Inspect listening ports on the remote host and forward a service to your Mac.</p>
+            <img
+              src="img/native/ports-modal.webp"
+              width="1000"
+              height="628"
               loading="lazy"
-            ></iframe>
-            <iframe
-              class="live-interface"
-              data-live-ai
-              title="Command AI"
-              data-src="demo/?view=ai"
+              alt="Forward Port panel for port 8888 on the sample GPU host"
+            />
+          </div>
+          <div
+            class="ui-panel native-stage"
+            id="panel-ai"
+            data-view-pane="ai"
+            role="tabpanel"
+            aria-labelledby="tab-ai"
+            tabindex="0"
+          >
+            <h2 class="fallback-heading">Command AI</h2>
+            <p class="view-caption">
+              Review the context from a command, then choose whether to insert a suggestion at the prompt.
+            </p>
+            <img
+              src="img/native/command-ai.webp"
+              width="1050"
+              height="680"
               loading="lazy"
-              hidden
-            ></iframe>
+              alt="Command AI showing a proposed shell command"
+            />
+          </div>
+          <div
+            class="ui-panel native-stage"
+            id="panel-settings"
+            data-view-pane="settings"
+            role="tabpanel"
+            aria-labelledby="tab-settings"
+            tabindex="0"
+          >
+            <h2 class="fallback-heading">Settings</h2>
+            <p class="view-caption">
+              Adjust the terminal font and appearance in native Settings. Changes apply to your workspace immediately.
+            </p>
+            <img
+              src="img/native/settings.webp"
+              width="1050"
+              height="680"
+              loading="lazy"
+              alt="Native macOS terminal settings"
+            />
           </div>
         </div>
-        <noscript><img class="fallback-interface" src="img/ui/host.svg" alt="GenieTerm Host interface" /></noscript>
       </section>
 
       <section class="downloads wrap" id="download" aria-labelledby="download-title">
-        <div class="download-main">
-          <div class="download-info">
-            <h2 id="download-title">Download GenieTerm Desktop</h2>
-            <p>Recommended for new installs. Free and open source.</p>
-            <p class="installed">
-              Already using Desktop or Native? Choose <strong>Check for Updates</strong> in your current app to stay on
-              that edition.
-            </p>
-            <div class="references">
-              <a class="release-link" href="https://github.com/Ry3nG/GenieTerm/releases/tag/v1.8.1"
-                ><span data-version>v1.8.1</span> release notes ↗</a
-              >
-              <a href="https://github.com/Ry3nG/GenieTerm#install">Installation guide ↗</a>
-            </div>
+        <div class="download-row">
+          <div>
+            <h2 id="download-title">GenieTerm 2</h2>
+            <p class="download-meta">Apple silicon · macOS 13+ · Apache-2.0</p>
           </div>
-          <div class="chooser" hidden>
-            <fieldset>
-              <legend>Operating system</legend>
-              <div class="choices">
-                <label><input type="radio" name="os" value="mac" /><span>Mac</span></label>
-                <label><input type="radio" name="os" value="windows" /><span>Windows</span></label>
-                <label><input type="radio" name="os" value="linux" /><span>Linux</span></label>
-              </div>
-            </fieldset>
-            <fieldset data-chips="mac" hidden>
-              <legend>Mac chip</legend>
-              <div class="choices">
-                <label><input type="radio" name="mac" value="arm64" /><span>Apple silicon</span></label>
-                <label><input type="radio" name="mac" value="x64" /><span>Intel</span></label>
-              </div>
-              <p>Unsure? Open the Apple menu → About This Mac.</p>
-            </fieldset>
-            <fieldset data-chips="linux" hidden>
-              <legend>Architecture</legend>
-              <div class="choices">
-                <label><input type="radio" name="linux" value="x64" /><span>x64</span></label>
-                <label><input type="radio" name="linux" value="arm64" /><span>ARM64</span></label>
-              </div>
-              <p>Run <code>uname -m</code>. Choose x64 for x86_64 or ARM64 for aarch64.</p>
-            </fieldset>
-            <p id="download-note"></p>
-            <div aria-live="polite">
-              <a class="primary-download" aria-describedby="download-note" hidden></a>
-              <p data-prompt></p>
-              <a class="deb-download" hidden></a>
-            </div>
-          </div>
-        </div>
-        <details id="installers" open>
-          <summary>All Desktop installers</summary>
-          <div class="download-grid">
-            <section>
-              <h3>macOS 13+</h3>
-              <p>
-                Not notarized by Apple. macOS may block first launch.
-                <a href="https://support.apple.com/en-us/102445">About Mac security warnings ↗</a>
-              </p>
-              <div class="download-links">
-                <a
-                  data-asset="mac-arm64"
-                  href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.1/GenieTerm-darwin-arm64-1.8.1.dmg"
-                  >Apple silicon · DMG ↓</a
-                >
-                <a
-                  data-asset="mac-x64"
-                  href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.1/GenieTerm-darwin-x64-1.8.1.dmg"
-                  >Intel · DMG ↓</a
-                >
-              </div>
-            </section>
-            <section>
-              <h3>Windows x64</h3>
-              <p>Unsigned. Windows may warn about an unknown publisher.</p>
-              <div class="download-links">
-                <a
-                  data-asset="windows"
-                  href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.1/GenieTerm-win32-x64-1.8.1.exe"
-                  >Installer · EXE ↓</a
-                >
-                <a
-                  data-asset="windows-zip"
-                  href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.1/GenieTerm-win32-x64-1.8.1.zip"
-                  >ZIP archive ↓</a
-                >
-              </div>
-            </section>
-            <section>
-              <h3>Linux</h3>
-              <p>Requires glibc 2.28+. Use the .deb on Ubuntu 23.10+ to keep the sandbox enabled.</p>
-              <div class="download-links linux-links">
-                <span>x64</span>
-                <a
-                  data-asset="linux-x64"
-                  aria-label="AppImage for Linux x64"
-                  href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.1/GenieTerm-linux-x64-1.8.1.AppImage"
-                  >AppImage ↓</a
-                >
-                <a
-                  data-asset="linux-x64-deb"
-                  aria-label=".deb for Linux x64"
-                  href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.1/GenieTerm-linux-x64-1.8.1.deb"
-                  >.deb ↓</a
-                >
-                <span>ARM64</span>
-                <a
-                  data-asset="linux-arm64"
-                  aria-label="AppImage for Linux ARM64"
-                  href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.1/GenieTerm-linux-arm64-1.8.1.AppImage"
-                  >AppImage ↓</a
-                >
-                <a
-                  data-asset="linux-arm64-deb"
-                  aria-label=".deb for Linux ARM64"
-                  href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.1/GenieTerm-linux-arm64-1.8.1.deb"
-                  >.deb ↓</a
-                >
-              </div>
-            </section>
-          </div>
-        </details>
-        <details id="native">
-          <summary>Low-memory Mac edition <span>Apple silicon only</span></summary>
-          <div class="native-info">
-            <h3>GenieTerm Native</h3>
-            <p>
-              This separate Mac app uses less memory for terminal sessions. It has its own workspace and keyboard
-              shortcuts.
-              <a href="https://github.com/Ry3nG/GenieTerm/blob/main/docs/architecture/native-terminal.md"
-                >Compare features and measurements ↗</a
-              >
-            </p>
-            <p>
-              <strong>First install</strong> · Unzip the app and move it to Applications. To copy your Desktop
-              workspaces, settings and history, quit Desktop and choose <strong>Import a Copy</strong> when you open
-              Native. The apps don’t sync. Shells start fresh and saved credentials must be re-entered.
-            </p>
-            <p>
-              <strong>Updating Native</strong> · Check for Updates verifies the ZIP. Quit Native and keep a copy of the
-              old app. Unzip and replace GenieTerm Native.app manually. Once it opens, you can discard the old copy. No
-              import is needed.
-            </p>
-            <p>
-              Requires macOS 13+ on Apple silicon. This app isn’t notarized by Apple. macOS may block it even after an
-              update. <a href="https://support.apple.com/en-us/102445">About Mac security warnings ↗</a>
-            </p>
+          <div class="download-actions">
             <a
-              class="native-link"
-              data-asset="native"
-              href="https://github.com/Ry3nG/GenieTerm/releases/download/v1.8.1/GenieTerm-native-darwin-arm64-1.8.1.zip"
-              >Download GenieTerm Native · ZIP ↓</a
+              class="primary-download"
+              data-asset="dmg"
+              href="https://github.com/Ry3nG/GenieTerm/releases/download/v2.0.0/GenieTerm-darwin-arm64-2.0.0.dmg"
+              >Download DMG ↓</a
+            >
+            <a
+              class="secondary-download"
+              data-asset="zip"
+              href="https://github.com/Ry3nG/GenieTerm/releases/download/v2.0.0/GenieTerm-darwin-arm64-2.0.0.zip"
+              >ZIP ↓</a
             >
           </div>
-        </details>
-        <p class="sr-only" data-release-status role="status">Stable downloads for v1.8.1.</p>
+        </div>
+        <p class="download-guide">
+          Open the DMG and drag GenieTerm to Applications. Open-source builds are signed ad-hoc; approve once in
+          <a href="https://support.apple.com/en-us/102445">Privacy &amp; Security ↗</a>.
+        </p>
+        <div class="download-links">
+          <a class="release-link-secondary" href="https://github.com/Ry3nG/GenieTerm/releases/tag/v2.0.0"
+            ><span data-version-secondary>v2.0.0</span> release notes ↗</a
+          >
+          <a class="checksum-link" href="https://github.com/Ry3nG/GenieTerm/releases/download/v2.0.0/SHA256SUMS.txt"
+            >Checksums ↗</a
+          >
+        </div>
+        <p class="sr-only" data-release-status role="status">Stable downloads for v2.0.0.</p>
       </section>
     </main>
+
     <footer class="wrap">
       <span>GenieTerm · Apache-2.0</span>
       <nav aria-label="Project" id="contribute">
         <a href="https://github.com/Ry3nG/GenieTerm/tree/main/docs">Docs ↗</a>
         <a href="https://github.com/Ry3nG/GenieTerm/issues">Issues ↗</a>
-        <a href="https://github.com/Ry3nG/GenieTerm/blob/main/CONTRIBUTING.md">Contribute ↗</a>
+        <a href="https://github.com/Ry3nG/GenieTerm/blob/main/CONTRIBUTING.md">Contributing ↗</a>
       </nav>
     </footer>
   </body>

@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 target="$PWD/native/target"
 export CARGO_TARGET_DIR="$target"
-contents="$target/GenieTerm Native.app/Contents"
+contents="$target/GenieTerm.app/Contents"
 export GENIETERM_TEST_HELPER="$contents/Helpers/genie"
 minos=$(plutil -extract LSMinimumSystemVersion raw "$contents/Info.plist")
 cargo=${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}

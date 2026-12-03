@@ -4,7 +4,12 @@ import { MonoFamily, SansFamily } from "./fonts";
 import { Ease, ramp, springAt } from "./motion";
 
 // The sign-off: the name, the line, where it runs and where to get it.
-export const EndCard: React.FC<{ start: number; tagline?: string }> = ({ start, tagline }) => {
+export const EndCard: React.FC<{ start: number; title?: string; tagline?: string; subtitle?: string }> = ({
+    start,
+    title = "GenieTerm",
+    tagline,
+    subtitle = "Apple silicon · macOS 13+ · Apache-2.0",
+}) => {
     const frame = useCurrentFrame();
     const { fps } = useVideoConfig();
     const f = frame - start;
@@ -43,7 +48,7 @@ export const EndCard: React.FC<{ start: number; tagline?: string }> = ({ start, 
                         transform: `translateY(${(1 - wordIn) * 14}px)`,
                     }}
                 >
-                    GenieTerm
+                    {title}
                 </div>
                 {tagline ? (
                     <div
@@ -71,7 +76,7 @@ export const EndCard: React.FC<{ start: number; tagline?: string }> = ({ start, 
                         opacity: subOpacity,
                     }}
                 >
-                    Free and open source · macOS · Linux · Windows
+                    {subtitle}
                 </div>
                 <div
                     style={{

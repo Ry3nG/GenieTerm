@@ -2,7 +2,7 @@
 
 # Connections
 
-A block selects its execution environment with the `connection` metadata key. Local names include the empty string, `local`, and `local:` variants; `local:gitbash` selects Git Bash on Windows. SSH connections accept host aliases or `user@host:port`. WSL names use `wsl://<distro>`.
+A block selects its execution environment with the `connection` metadata key. SSH connections accept host aliases or `user@host:port`.
 
 ## SSH and connserver
 
@@ -22,10 +22,6 @@ Connection status and helper availability are separate. An SSH connection can be
 
 `InstallWsh()` and `UpdateWsh()` use `remote.CpWshToRemote()` to copy the platform-specific bundled helper. The connect path waits up to 60 seconds for installation, then can hand it off to the background while SSH remains usable without WSH. A completed background install starts connserver and publishes updated status. `wshinstallpct`, `nowshreason`, and `wsherror` expose progress and failure details.
 
-## WSL
-
-`pkg/wslconn/wslconn.go` maintains `WslConn` instances and uses `pkg/wsl/` to launch processes through `wsl.exe`. It reuses the helper version checks and install machinery but starts `connserver --router`, carrying router traffic over standard input/output. Its remote socket path is `wavebase.RemoteFullDomainSocketPath`; there is no SSH forwarding step. WSL terminal shells use `pkg/shellexec/`, without the durable SSH job controller.
-
 ## Health and reconnection
 
 `ConnMonitor` in `pkg/remote/conncontroller/connmonitor.go` tracks activity, terminal input, and helper-upload progress. It sends SSH-level `keepalive@openssh.com` requests, so monitoring works without the helper. Health is `good`, `degraded`, or `stalled`, independent of lifecycle states `init`, `connecting`, `connected`, `disconnected`, and `error`.
@@ -34,10 +30,6 @@ Input without a response prompts an early probe. Recent upload progress prevents
 
 `pkg/remote/conncontroller/connreconnect.go` retries dropped connections with exponential backoff and jitter when the policy installed by `pkg/blockcontroller/connreconnect.go` finds a controller on that connection or a running durable job. Explicit disconnect cancels retries. Automatic attempts suppress user prompts and stop on errors requiring credentials, host-key decisions, or configuration repair. Once SSH and connserver return, `pkg/jobcontroller/` reconciles job routes and reattaches streams.
 
-## UI state
+## Native connection UI
 
-The backend publishes `connchange` events carrying `ConnStatus`. `frontend/app/store/global.ts` loads initial status through `ClientService.GetAllConnStatus()` and updates per-connection atoms through `getConnStatusAtom()`.
-
-`frontend/app/block/connectionbutton.tsx` renders connection identity and health. `blockstatus.ts` and `blockstatusline.tsx` in the same directory combine connection state, helper installation, and durable-job state into status messages and actions. The Host view uses `frontend/app/view/host/host-model.ts`.
-
-The connection picker is `frontend/app/modals/conntypeahead.tsx`. The main RPC operations are `ConnListCommand`, `WslListCommand`, `ConnEnsureCommand`, `ConnConnectCommand`, and `ConnDisconnectCommand`. Changing the selected host updates block metadata with `SetMetaCommand`; persistent connection settings use `SetConnectionsConfigCommand`. Terminal resync reacts to connection changes separately from establishing the connection itself.
+`native/macos/connections.swift` handles SSH targets, connection state and user prompts. `waveterminal.swift` subscribes to connection and durable-job events while attached to a terminal. The Host and port-forwarding views live in `host.swift` and `ports.swift`.

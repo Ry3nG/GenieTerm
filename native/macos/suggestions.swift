@@ -187,7 +187,8 @@ final class PromptSuggestions: NSObject, NSTableViewDataSource {
         guard !matches.isEmpty, let terminal, terminal.window != nil, let screen = terminal.screen,
               screen.offset == 0, !screen.altscreen else { return }
         let caret = terminal.cellRect(col: screen.cursor.col, row: screen.cursor.row)
-        guard let frame = Self.frame(in: terminal.bounds, caret: caret, count: matches.count) else { return }
+        guard let frame = Self.frame(in: terminal.bounds, caret: caret, count: matches.count,
+                                     topInset: terminal.contentTop) else { return }
         if overlay == nil {
             let scroll = NSScrollView()
             scroll.hasVerticalScroller = true
@@ -211,7 +212,9 @@ final class PromptSuggestions: NSObject, NSTableViewDataSource {
         }
         guard let overlay, let table else { return }
         items = matches
-        overlay.layer?.borderColor = Chrome.line.cgColor
+        terminal.effectiveAppearance.performAsCurrentDrawingAppearance {
+            overlay.layer?.borderColor = Chrome.line.cgColor
+        }
         overlay.frame = frame
         terminal.addSubview(overlay)
         table.tableColumns[0].width = frame.width - 18
@@ -221,16 +224,18 @@ final class PromptSuggestions: NSObject, NSTableViewDataSource {
         table.scrollRowToVisible(0)
     }
 
-    static func frame(in rect: NSRect, caret: NSRect, count: Int) -> NSRect? {
-        let bounds = rect.insetBy(dx:4,dy:4)
+    static func frame(in rect: NSRect, caret: NSRect, count: Int, topInset: CGFloat = 0) -> NSRect? {
+        let usable = NSRect(x: rect.minX, y: rect.minY + topInset,
+                            width: rect.width, height: max(0, rect.height - topInset))
+        let bounds = usable.insetBy(dx: 4, dy: 4)
         let above = caret.minY - bounds.minY, below = bounds.maxY - caret.maxY
-        let wanted = CGFloat(min(count,8) * 26)
-        let height = min(wanted, max(above,below))
-        let width = min(470,bounds.width)
+        let wanted = CGFloat(min(count, 8) * 26)
+        let height = min(wanted, max(above, below))
+        let width = min(470, bounds.width)
         guard height >= 25, width >= 100, bounds.intersects(caret) else { return nil }
-        let x = min(max(caret.minX,bounds.minX), bounds.maxX - width)
+        let x = min(max(caret.minX, bounds.minX), bounds.maxX - width)
         let y = below >= height ? caret.maxY : caret.minY - height
-        return NSRect(x:x,y:y,width:width,height:height)
+        return NSRect(x: x, y: y, width: width, height: height)
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
@@ -243,6 +248,10 @@ final class PromptSuggestions: NSObject, NSTableViewDataSource {
     func consume(_ event: NSEvent) -> Bool {
         guard !items.isEmpty, let table else {
             if event.keyCode == 53 && work != nil { dismiss() }
+            return false
+        }
+        guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else {
+            dismiss()
             return false
         }
         switch event.keyCode {

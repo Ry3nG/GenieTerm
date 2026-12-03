@@ -379,6 +379,20 @@ unsafe extern "C" fn gt_scroll(window: *mut Window, delta: i32) {
 }
 
 #[no_mangle]
+unsafe extern "C" fn gt_clear_scrollback(window: *mut Window) {
+    if let Some(window) = window.as_ref() {
+        window
+            .session
+            .screen
+            .lock()
+            .unwrap()
+            .engine
+            .clear_scrollback();
+        window.session.notify();
+    }
+}
+
+#[no_mangle]
 unsafe extern "C" fn gt_jump_command(window: *mut Window, direction: i32) {
     if let Some(window) = window.as_ref() {
         window
@@ -435,6 +449,52 @@ unsafe extern "C" fn gt_text_range(
     CString::new(text.replace('\0', ""))
         .unwrap_or_default()
         .into_raw()
+}
+
+#[no_mangle]
+unsafe extern "C" fn gt_text_block(
+    window: *mut Window,
+    start_col: i32,
+    start_row: i32,
+    end_col: i32,
+    end_row: i32,
+) -> *mut c_char {
+    let Some(window) = window.as_ref() else {
+        return ptr::null_mut();
+    };
+    let screen = window.session.screen.lock().unwrap();
+    let text = screen
+        .engine
+        .text_block(start_row, start_col, end_row, end_col);
+    CString::new(text.replace('\0', ""))
+        .unwrap_or_default()
+        .into_raw()
+}
+
+#[no_mangle]
+unsafe extern "C" fn gt_wrapped_bounds(
+    window: *mut Window,
+    row: i32,
+    first: *mut i32,
+    last: *mut i32,
+) -> bool {
+    let Some(window) = window.as_ref() else {
+        return false;
+    };
+    let bounds = window
+        .session
+        .screen
+        .lock()
+        .unwrap()
+        .engine
+        .wrapped_bounds(row);
+    if let Some(out) = first.as_mut() {
+        *out = bounds[0];
+    }
+    if let Some(out) = last.as_mut() {
+        *out = bounds[1];
+    }
+    true
 }
 
 #[no_mangle]

@@ -1,6 +1,5 @@
 import React from "react";
 import { AbsoluteFill, useCurrentFrame } from "remotion";
-import { Grain } from "../lib/backdrop";
 import { MonoFamily, SansFamily } from "../lib/fonts";
 import { Spring, type SpringCfg, drift, springAt } from "./motion";
 import { T } from "./tokens";
@@ -71,7 +70,7 @@ export function recede(amount: number): React.CSSProperties {
     return { filter: `blur(${amount * 7}px) brightness(${1 - amount * 0.42})` };
 }
 
-export const FilmGrain: React.FC = () => <Grain opacity={0.045} />;
+
 
 // A block caret like the terminal's, used on the chapter cards.
 export const Caret: React.FC<{ on: number; h: number; color?: string }> = ({ on, h, color = T.accent }) => (

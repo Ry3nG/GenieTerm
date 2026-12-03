@@ -12,7 +12,7 @@ final class CommandNotifications: NSObject, UNUserNotificationCenterDelegate {
         let seconds = Double(entry.donets - entry.startts) / 1000
         guard threshold > 0, seconds >= threshold, entry.exitcode != 130,
               Date().timeIntervalSince(lastSent) >= 3,
-              Bundle.main.bundleIdentifier == "dev.ry3ng.genieterm.native",
+              Bundle.main.bundleIdentifier == "dev.ry3ng.genieterm",
               ProcessInfo.processInfo.environment["GENIETERM_TEST_SECRETS"] != "1" else { return }
         lastSent = Date()
         let center = UNUserNotificationCenter.current()

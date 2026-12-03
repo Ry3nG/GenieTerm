@@ -2,13 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleIdentifier</key><string>dev.ry3ng.genieterm.native</string>
-    <key>CFBundleName</key><string>GenieTerm Native</string>
-    <key>CFBundleDisplayName</key><string>GenieTerm Native</string>
-    <key>CFBundleExecutable</key><string>GenieTerm Native</string>
+    <key>CFBundleIdentifier</key><string>dev.ry3ng.genieterm</string>
+    <key>CFBundleName</key><string>GenieTerm</string>
+    <key>CFBundleDisplayName</key><string>GenieTerm</string>
+    <key>CFBundleExecutable</key><string>GenieTerm</string>
     <key>CFBundleIconFile</key><string>GenieTerm.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>7</string>
+    <key>CFBundleVersion</key><string>200</string>
     <key>NSAppTransportSecurity</key>
     <dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
     <key>LSMinimumSystemVersion</key><string>13.0</string>

@@ -36,14 +36,11 @@ private func testWorkspaceChrome() throws {
     defer { window.close() }
     let host = window.host
     let draft = window.settingsDraft()
-    draft.values["term:fontsize"] = "17"
-    draft.widgets = true
+    draft.category = "Files"
     window.workspaceID = "other"
-    guard !window.settingsDraft().hasChanges else { throw WaveError("Settings draft crossed workspaces.") }
+    guard window.settingsDraft().category == "Terminal" else { throw WaveError("Settings navigation crossed workspaces.") }
     window.workspaceID = "1"
-    guard window.settingsDraft() === draft, draft.widgets == true else { throw WaveError("Lost workspace preferences.") }
-    draft.discard()
-    guard !draft.hasChanges else { throw WaveError("Revert left edits behind.") }
+    guard window.settingsDraft() === draft, draft.category == "Files" else { throw WaveError("Lost settings navigation.") }
     window.setFrame(NSRect(x: 0, y: 0, width: 1512, height: 949), display: false)
     let ids = (1...16).map { "Tab \($0)" }
     host.updateWorkspaces([("1", "Workspace")], activeID: "1")
@@ -262,6 +259,7 @@ func testWorkspace(client: WaveClient) async throws {
         }
         try await wait("external shell prompt") { restored.active?.focusedPane?.terminal?.screen?.atprompt == true }
         try await mutate { try await manager.perform("close-block", in: restored) }
+        try await testBackendEditorRemoval(manager, in: restored)
         try await mutate { try await testConnectionSwitch(manager, window: restored) }
         try await testVDOMContexts(manager, window: restored)
         if let extra = manager.window(for: temporaryWorkspace) {
@@ -278,5 +276,75 @@ func testWorkspace(client: WaveClient) async throws {
     } catch {
         await manager.stop()
         throw error
+    }
+}
+
+@MainActor
+func testBackendEditorRemoval(_ manager: WorkspaceManager, in originalWindow: WorkspaceWindow) async throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try Data("original".utf8).write(to: file)
+    for scope in ["block", "tab", "window"] {
+        let window: WorkspaceWindow = try await withCheckedThrowingContinuation { reply in
+            manager.enqueue {
+                do {
+                    var window = originalWindow
+                    if scope == "tab" { try await manager.newTab(in: window) }
+                    if scope == "window" {
+                        try await manager.newWindow()
+                        guard let created = manager.current, created !== originalWindow else { throw WaveError("Missing test window.") }
+                        window = created
+                    }
+                    try await manager.addBlock(FileLocation(file.path).block(edit: true), in: window)
+                    reply.resume(returning: window)
+                } catch { reply.resume(throwing: error) }
+            }
+        }
+        guard let tab = window.active, let block = tab.focusedPane, let tool = block.body as? NativeFilesView else {
+            throw WaveError("Missing editor for external " + scope + " close.")
+        }
+        await tool.reading?.value
+        guard let editor = tool.editor else { throw WaveError("Editor did not open.") }
+        let draft = "Unsaved " + scope
+        editor.insertText(draft, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+        var prompted = false
+        let keepEditing = Timer(timeInterval: 0.02, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                if NSApp.modalWindow != nil {
+                    prompted = true
+                    NSApp.stopModal(withCode: .alertSecondButtonReturn)
+                }
+            }
+        }
+        RunLoop.main.add(keepEditing, forMode: .modalPanel)
+        defer { keepEditing.invalidate() }
+        switch scope {
+        case "block": _ = try await manager.client.rpc("deleteblock", ["blockid": block.id])
+        case "tab": _ = try await manager.client.service("workspace", "CloseTab", [window.workspaceID, tab.id, false])
+        default: _ = try await manager.client.service("window", "CloseWindow", [window.id, false])
+        }
+        for _ in 0..<350 {
+            if tool.blockID == nil { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        await withCheckedContinuation { ready in manager.enqueue { ready.resume() } }
+        guard prompted, let retained = tool.window, retained !== window, tool.blockID == nil,
+              !tool.disposed, tool.dirty, tool.editor?.string == draft else {
+            throw WaveError("External " + scope + " close lost the live document or skipped its review.")
+        }
+        prompted = false
+        let review = CloseReview()
+        let canQuit = await manager.canClose(review)
+        review.finish()
+        guard !canQuit, prompted else { throw WaveError("Quit skipped the retained editor after external " + scope + " close.") }
+        guard await tool.save(), try String(contentsOf: file, encoding: .utf8) == draft else {
+            throw WaveError("Could not save the retained editor after external " + scope + " close.")
+        }
+        retained.performClose(nil)
+        for _ in 0..<350 {
+            if tool.disposed { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        guard tool.disposed, !retained.isVisible else { throw WaveError("The retained editor could not close.") }
     }
 }

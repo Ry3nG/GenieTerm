@@ -1,5 +1,5 @@
 // Copyright 2026, GenieTerm. Apache-2.0.
-// node native/tests/benchmark.mjs --native "/path/GenieTerm Native.app" --electron /Applications/GenieTerm.app --tabs 1,10 --runs 3 --out results.json [--pixels /path/to/pixels]
+// node native/tests/benchmark.mjs --native native/target/GenieTerm.app --tabs 1,10 --runs 3 --out results.json [--pixels /path/to/pixels]
 import { execFile, spawn } from "node:child_process";
 import { constants, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

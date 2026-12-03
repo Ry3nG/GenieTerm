@@ -36,12 +36,12 @@ body:
           value: |
               ## Environment details
 
-              The version is at the bottom of **Settings → General**.
+              The version is under **GenieTerm → About GenieTerm**.
     - type: input
       attributes:
           label: GenieTerm Version
           description: The version of GenieTerm you are running.
-          placeholder: 1.1.0
+          placeholder: 2.0.0
       validations:
           required: true
     - type: dropdown
@@ -51,36 +51,21 @@ body:
           options:
               - In a local terminal
               - On an SSH host
-              - On a WSL distribution
               - Not specific to a connection
-      validations:
-          required: true
-    - type: dropdown
-      attributes:
-          label: Platform
-          description: The OS platform of the computer where you are running GenieTerm.
-          options:
-              - macOS
-              - Linux
-              - Windows
       validations:
           required: true
     - type: input
       attributes:
-          label: OS Version/Distribution
-          description: The version of the operating system of the computer where you are running GenieTerm.
-          placeholder: Ubuntu 24.04
-      validations:
-          required: false
-    - type: dropdown
-      attributes:
-          label: Architecture
-          description: The architecture of the computer where you are running GenieTerm.
-          options:
-              - arm64
-              - x64
+          label: macOS Version
+          description: The macOS version on the Apple silicon Mac running GenieTerm.
+          placeholder: macOS 15.7
       validations:
           required: true
+    - type: input
+      attributes:
+          label: Remote Host
+          description: For SSH issues, include the operating system and processor architecture of the remote host.
+          placeholder: Ubuntu 24.04, x86_64
 
     - type: markdown
       attributes:

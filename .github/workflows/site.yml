@@ -1,6 +1,6 @@
 name: Site
 
-# Publishes the project page in site/ to GitHub Pages.
+# Publishes the static project page in site/ to GitHub Pages.
 
 on:
     push:
@@ -8,9 +8,6 @@ on:
             - main
         paths:
             - site/**
-            - frontend/**
-            - package.json
-            - package-lock.json
             - .github/workflows/site.yml
     workflow_dispatch:
 
@@ -22,7 +19,30 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
+    download:
+        name: Check public download
+        runs-on: ubuntu-latest
+        outputs:
+            ready: ${{ steps.release.outputs.ready }}
+        steps:
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+            - id: release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  version=$(node version.cjs)
+                  ready=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -r \
+                    --arg tag "v$version" --arg dmg "GenieTerm-darwin-arm64-$version.dmg" \
+                    '.tag_name == $tag and any(.assets[]; .name == $dmg and .state == "uploaded")')
+                  echo "ready=$ready" >> "$GITHUB_OUTPUT"
+                  if [[ "$ready" != "true" ]]; then
+                      echo "Keeping the current site live until v$version is available." >> "$GITHUB_STEP_SUMMARY"
+                  fi
+
     deploy:
+        needs: download
+        if: needs.download.outputs.ready == 'true'
         name: Deploy
         runs-on: ubuntu-latest
         timeout-minutes: 10
@@ -36,15 +56,6 @@ jobs:
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-              with:
-                  node-version: 22
-                  cache: npm
-
-            - run: npm ci --ignore-scripts --no-audit --no-fund
-
-            - run: npm run site:build
-
             - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
             - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
@@ -52,4 +63,4 @@ jobs:
                   path: site
 
             - id: deployment
-              uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+              uses: actions/deploy-pages@368f45b2cfb9172054b4087a40e8e0b5a5461e7c # v5.0.1

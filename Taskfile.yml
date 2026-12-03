@@ -1,19 +1,56 @@
-# Copyright 2026, Command Line Inc.
+# Copyright 2026, GenieTerm.
 # SPDX-License-Identifier: Apache-2.0
 
 version: "3"
 
 vars:
     APP_NAME: "GenieTerm"
-    BIN_DIR: "bin"
     VERSION:
         sh: node version.cjs
-    RMRF: '{{if eq OS "windows"}}powershell -NoProfile -NonInteractive Remove-Item -Force -Recurse -ErrorAction SilentlyContinue{{else}}rm -rf{{end}}'
-    DATE: '{{if eq OS "windows"}}powershell -NoProfile -NonInteractive Get-Date -UFormat{{else}}date{{end}}'
 
 tasks:
+    build:
+        desc: Build GenieTerm.app with the native Rust/Swift client, Go workspace server, and cross-platform remote helpers.
+        aliases: [native:build]
+        platforms: [darwin]
+        cmd: bash native/build-macos.sh
+
+    run:
+        desc: Build and open GenieTerm.app on macOS.
+        aliases: [native:run]
+        platforms: [darwin]
+        deps: [build]
+        cmd: open "native/target/GenieTerm.app"
+
+    test:
+        desc: Run Rust engine tests and native macOS window, workspace, and loopback SSH integration tests.
+        aliases: [native:test]
+        platforms: [darwin]
+        deps: [build]
+        cmd: bash native/test-macos.sh
+
+    package:
+        desc: Test, package (.dmg and .zip), and verify GenieTerm for Apple silicon macOS.
+        aliases: [native:package]
+        platforms: [darwin/arm64]
+        vars:
+            ZIP: "native/target/GenieTerm-darwin-arm64-{{.VERSION}}.zip"
+            DMG: "native/target/GenieTerm-darwin-arm64-{{.VERSION}}.dmg"
+        cmds:
+            - task: test
+            - bash native/package-macos.sh
+            - bash native/verify-macos.sh "{{.ZIP}}" "{{.DMG}}"
+
+    check:
+        desc: Full macOS 2.0 quality gate (Go tests, Rust tests, Swift workspace/SSH tests, and formatting).
+        platforms: [darwin]
+        cmds:
+            - go test ./pkg/... ./cmd/...
+            - task: test
+            - npm run format:check
+
     native:helper:
-        desc: Build a GenieTerm helper for this Mac or a specified remote target.
+        desc: Build a GenieTerm remote helper for this Mac or a specified remote target.
         platforms: [darwin]
         cmds:
             - mkdir -p dist/bin
@@ -23,7 +60,7 @@ tasks:
                   GOARCH: '{{.TARGET_ARCH | default ARCH}}'
 
     native:server:
-        desc: Build the workspace server for this Mac.
+        desc: Build the Go workspace server (wavesrv) for this Mac targeting macOS 13+.
         platforms: [darwin]
         cmds:
             - mkdir -p dist/bin
@@ -31,324 +68,19 @@ tasks:
               vars:
                   ARCHS: "{{ARCH}}"
 
-    native:build:
-        desc: Bundle the native macOS workspace, Go server, and GenieTerm helpers.
-        platforms: [darwin]
-        cmd: bash native/build-macos.sh
-
-    native:run:
-        desc: Build and open the native macOS workspace.
-        platforms: [darwin]
-        deps: [native:build]
-        cmd: open "native/target/GenieTerm Native.app"
-
-    native:test:
-        desc: Test the Rust engine and native workspace with isolated local and SSH profiles.
-        platforms: [darwin]
-        deps: [native:build]
-        cmd: bash native/test-macos.sh
-
-    native:package:
-        desc: Test, archive and launch the Apple silicon workspace from its release ZIP.
-        platforms: [darwin/arm64]
-        vars:
-            ZIP: "native/target/GenieTerm-native-darwin-arm64-{{.VERSION}}.zip"
-        cmds:
-            - task: native:test
-            - ditto -c -k --sequesterRsrc --keepParent "native/target/GenieTerm Native.app" "{{.ZIP}}"
-            - bash native/verify-macos.sh "{{.ZIP}}"
-
-    electron:dev:
-        desc: Run the Electron application via the Vite dev server (enables hot reloading).
-        cmd: npm run dev
-        aliases:
-            - dev
-        deps:
-            - npm:install
-            - build:backend
-        env:
-            WAVETERM_ENVFILE: "{{.ROOT_DIR}}/.env"
-            WAVETERM_NOCONFIRMQUIT: "1"
-
-    electron:start:
-        desc: Run the Electron application directly.
-        cmd: npm run start
-        aliases:
-            - start
-        deps:
-            - npm:install
-            - build:backend
-        env:
-            WAVETERM_ENVFILE: "{{.ROOT_DIR}}/.env"
-
-    electron:quickdev:
-        desc: Run the Electron application via the Vite dev server (quick dev - arm64 only, no generate, no wsh).
-        cmd: npm run dev
-        deps:
-            - npm:install
-            - build:backend:quickdev
-        env:
-            WAVETERM_ENVFILE: "{{.ROOT_DIR}}/.env"
-            WAVETERM_NOCONFIRMQUIT: "1"
-
-    preview:
-        desc: Run the standalone component preview server with HMR (no Electron, no backend).
-        dir: frontend/preview
-        cmd: npx vite
-        deps:
-            - npm:install
-
-    build:preview:
-        desc: Build the component preview server for static deployment.
-        dir: frontend/preview
-        cmd: npx vite build
-        deps:
-            - npm:install
-
-    visual:preview:
-        desc: Capture component preview screenshots and run visual QA assertions.
-        cmd: node scripts/preview-visual-qa.mjs
-        deps:
-            - npm:install
-
-    interaction:preview:
-        desc: Run component preview interaction smoke checks.
-        cmd: node scripts/preview-interaction-qa.mjs
-        deps:
-            - npm:install
-
-    electron:winquickdev:
-        desc: Run the Electron application via the Vite dev server (quick dev - Windows amd64 only, no generate, no wsh).
-        cmd: npm run dev
-        deps:
-            - npm:install
-            - build:backend:quickdev:windows
-        env:
-            WAVETERM_ENVFILE: "{{.ROOT_DIR}}/.env"
-
-    package:
-        desc: Package the application for the current platform.
-        cmds:
-            - task: clean
-            - task: npm:install
-            - task: build:backend
-            - node scripts/run-timed.mjs "Production build" npm run build:prod
-            - node scripts/run-timed.mjs "Electron packaging" npm exec electron-builder -- -c electron-builder.config.cjs -p never {{.CLI_ARGS}}
-            - node scripts/normalize-update-metadata.mjs
-
-    package:verify:
-        desc: Verify macOS or Linux packages, identity, version, helpers, and update metadata.
-        cmd: node scripts/verify-package-artifact.mjs {{.CLI_ARGS}}
-        deps:
-            - npm:install
-
-    installed:verify:
-        desc: Verify a macOS app or extracted Linux AppImage, with optional window smoke.
-        cmd: node scripts/verify-installed-app.mjs {{.CLI_ARGS}}
-        deps:
-            - npm:install
-
-    build:frontend:dev:
-        desc: Build the frontend in development mode.
-        cmd: npm run build:dev
-        deps:
-            - npm:install
-
-    build:backend:
-        desc: Build the wavesrv and wsh components.
-        cmds:
-            - task: build:server
-            - task: build:wsh
-
-    build:backend:quickdev:
-        desc: Build only the wavesrv component for quickdev (arm64 macOS only, no generate, no wsh).
-        cmds:
-            - task: build:server:quickdev
-        sources:
-            - go.mod
-            - go.sum
-            - pkg/**/*.go
-            - pkg/**/*.sh
-            - cmd/**/*.go
-            - package.json
-
-    build:schema:
-        desc: Build the schema for configuration.
-        sources:
-            - "cmd/generateschema/*.go"
-            - "pkg/wconfig/*.go"
-        generates:
-            - "dist/schema/**/*"
-        cmds:
-            - node scripts/run-timed.mjs "Schema generation" go run cmd/generateschema/main-generateschema.go
-            - cmd: '{{.RMRF}} "dist/schema"'
-              ignore_error: true
-            - task: copyfiles:'schema':'dist/schema'
-
-    build:server:
-        desc: Build the wavesrv component.
-        cmds:
-            - task: build:server:linux
-            - task: build:server:macos
-            - task: build:server:windows
-        deps:
-            - go:mod:tidy
-            - generate
-        sources:
-            - "cmd/server/*.go"
-            - "pkg/**/*.go"
-            - "pkg/**/*.json"
-            - "pkg/**/*.sh"
-            - package.json
-        generates:
-            - dist/bin/wavesrv.*
-
-    build:server:macos:
-        desc: Build the wavesrv component for macOS (Darwin) platforms (generates artifacts for both arm64 and amd64).
-        platforms: [darwin]
-        cmds:
-            - cmd: rm -f dist/bin/wavesrv*
-              ignore_error: true
-            - task: build:server:internal
-              vars:
-                  ARCHS: arm64,amd64
-
-    build:server:quickdev:
-        desc: Build the wavesrv component for quickdev (arm64 macOS only, no generate).
-        platforms: [darwin]
-        cmds:
-            - task: build:server:internal
-              vars:
-                  ARCHS: arm64
-        deps:
-            - go:mod:tidy
-        sources:
-            - "cmd/server/*.go"
-            - "pkg/**/*.go"
-            - "pkg/**/*.json"
-            - "pkg/**/*.sh"
-        generates:
-            - dist/bin/wavesrv.*
-
-    build:backend:quickdev:windows:
-        desc: Build only the wavesrv component for quickdev (Windows amd64 only, no generate, no wsh).
-        platforms: [windows]
-        cmds:
-            - task: build:server:internal
-              vars:
-                  ARCHS: amd64
-                  GO_ENV_VARS: CC="zig cc -target x86_64-windows-gnu"
-        deps:
-            - go:mod:tidy
-        sources:
-            - "cmd/server/*.go"
-            - "pkg/**/*.go"
-            - "pkg/**/*.json"
-            - "pkg/**/*.sh"
-        generates:
-            - dist/bin/wavesrv.x64.exe
-
-    build:server:windows:
-        desc: Build the wavesrv component for Windows platforms (only generates artifacts for the current architecture).
-        platforms: [windows]
-        cmds:
-            - cmd: powershell -NoProfile -NonInteractive -Command "Remove-Item -Force -ErrorAction SilentlyContinue -Path dist/bin/wavesrv*"
-              ignore_error: true
-            - task: build:server:internal
-              vars:
-                  ARCHS:
-                      sh: echo {{if eq "arm" ARCH}}arm64{{else}}{{ARCH}}{{end}}
-                  GO_ENV_VARS:
-                      sh: echo "{{if eq "amd64" ARCH}}CC=\"zig cc -target x86_64-windows-gnu\"{{else}}CC=\"zig cc -target aarch64-windows-gnu\"{{end}}"
-
-    build:server:linux:
-        desc: Build the wavesrv component for Linux platforms (only generates artifacts for the current architecture).
-        platforms: [linux]
-        cmds:
-            - cmd: rm -f dist/bin/wavesrv*
-              ignore_error: true
-            - task: build:server:internal
-              vars:
-                  ARCHS:
-                      sh: echo {{if eq "arm" ARCH}}arm64{{else}}{{ARCH}}{{end}}
-                  GO_ENV_VARS:
-                      sh: echo "{{if eq "amd64" ARCH}}CC=\"zig cc -target x86_64-linux-gnu.2.28\"{{else}}CC=\"zig cc -target aarch64-linux-gnu.2.28\"{{end}}"
-
     build:server:internal:
         requires:
             vars:
                 - ARCHS
         vars:
             # Pin the OS floor in cgo's cache key as well as the external linker environment.
-            MAC_FLAGS: '{{if eq OS "darwin"}}MACOSX_DEPLOYMENT_TARGET=13.0 CGO_CFLAGS="${CGO_CFLAGS:--O2 -g} -mmacosx-version-min=13.0" CGO_LDFLAGS="${CGO_LDFLAGS:--O2 -g} -mmacosx-version-min=13.0"{{end}}'
+            MAC_FLAGS: 'MACOSX_DEPLOYMENT_TARGET=13.0 CGO_CFLAGS="${CGO_CFLAGS:--O2 -g} -mmacosx-version-min=13.0" CGO_LDFLAGS="${CGO_LDFLAGS:--O2 -g} -mmacosx-version-min=13.0"'
         cmd:
-            cmd: CGO_ENABLED=1 GOARCH={{.GOARCH}} {{.MAC_FLAGS}} {{.GO_ENV_VARS}} node scripts/run-timed.mjs "Server {{.GOARCH}}" go build -tags "osusergo,sqlite_omit_load_extension" -ldflags "{{.GO_LDFLAGS}} -X main.BuildTime=$({{.DATE}} +'%Y%m%d%H%M') -X main.WaveVersion={{.VERSION}}" -o dist/bin/wavesrv.{{if eq .GOARCH "amd64"}}x64{{else}}{{.GOARCH}}{{end}}{{exeExt}} cmd/server/main-server.go
+            cmd: CGO_ENABLED=1 GOARCH={{.GOARCH}} {{.MAC_FLAGS}} node scripts/run-timed.mjs "Server {{.GOARCH}}" go build -tags "osusergo,sqlite_omit_load_extension" -ldflags "-X main.BuildTime=$(date +'%Y%m%d%H%M') -X main.WaveVersion={{.VERSION}}" -o dist/bin/wavesrv.{{if eq .GOARCH "amd64"}}x64{{else}}{{.GOARCH}}{{end}} cmd/server/main-server.go
             for:
                 var: ARCHS
                 split: ","
                 as: GOARCH
-        internal: true
-
-    build:genie:
-        desc: Build the genie CLI/helper component for all possible targets, including wsh compatibility aliases.
-        cmds:
-            - task: build:wsh
-
-    build:wsh:
-        desc: Build the genie CLI/helper component for all possible targets, including wsh compatibility aliases.
-        cmds:
-            - cmd: rm -f dist/bin/genie* dist/bin/wsh*
-              platforms: [darwin, linux]
-              ignore_error: true
-            - cmd: powershell -NoProfile -NonInteractive -Command "Remove-Item -Force -ErrorAction SilentlyContinue -Path dist/bin/genie*, dist/bin/wsh*"
-              platforms: [windows]
-              ignore_error: true
-            - task: build:wsh:parallel
-        deps:
-            - go:mod:tidy
-            - generate
-        sources:
-            - "cmd/wsh/**/*.go"
-            - "pkg/**/*.go"
-            - package.json
-        generates:
-            - "dist/bin/genie*"
-            - "dist/bin/wsh*"
-
-    build:wsh:parallel:
-        deps:
-            - task: build:wsh:internal
-              vars:
-                  GOOS: darwin
-                  GOARCH: arm64
-            - task: build:wsh:internal
-              vars:
-                  GOOS: darwin
-                  GOARCH: amd64
-            - task: build:wsh:internal
-              vars:
-                  GOOS: linux
-                  GOARCH: arm64
-            - task: build:wsh:internal
-              vars:
-                  GOOS: linux
-                  GOARCH: amd64
-            - task: build:wsh:internal
-              vars:
-                  GOOS: linux
-                  GOARCH: mips
-            - task: build:wsh:internal
-              vars:
-                  GOOS: linux
-                  GOARCH: mips64
-            - task: build:wsh:internal
-              vars:
-                  GOOS: windows
-                  GOARCH: amd64
-            - task: build:wsh:internal
-              vars:
-                  GOOS: windows
-                  GOARCH: arm64
         internal: true
 
     build:wsh:internal:
@@ -363,147 +95,32 @@ tasks:
                 - GOARCH
                 - VERSION
         cmds:
-            - CGO_ENABLED=0 GOOS={{.GOOS}} GOARCH={{.GOARCH}} node scripts/run-timed.mjs "genie {{.GOOS}}/{{.GOARCH}}" go build -ldflags="-s -w -X main.BuildTime=$({{.DATE}} +'%Y%m%d%H%M') -X main.WaveVersion={{.VERSION}}" -o dist/bin/genie-{{.VERSION}}-{{.GOOS}}.{{.NORMALIZEDARCH}}{{.EXT}} cmd/wsh/main-wsh.go
+            - CGO_ENABLED=0 GOOS={{.GOOS}} GOARCH={{.GOARCH}} node scripts/run-timed.mjs "genie {{.GOOS}}/{{.GOARCH}}" go build -ldflags="-s -w -X main.BuildTime=$(date +'%Y%m%d%H%M') -X main.WaveVersion={{.VERSION}}" -o dist/bin/genie-{{.VERSION}}-{{.GOOS}}.{{.NORMALIZEDARCH}}{{.EXT}} cmd/wsh/main-wsh.go
             - node -e "require('node:fs').copyFileSync('dist/bin/genie-{{.VERSION}}-{{.GOOS}}.{{.NORMALIZEDARCH}}{{.EXT}}', 'dist/bin/wsh-{{.VERSION}}-{{.GOOS}}.{{.NORMALIZEDARCH}}{{.EXT}}')"
         internal: true
 
-    generate:
-        desc: Generate Typescript bindings for the Go backend.
+    build:schema:
+        desc: Regenerate JSON schemas for configuration files.
         cmds:
-            - node scripts/run-timed.mjs "TypeScript binding generation" go run cmd/generatets/main-generatets.go
-            - node scripts/run-timed.mjs "Go binding generation" go run cmd/generatego/main-generatego.go
-        deps:
-            - build:schema
-        sources:
-            - "cmd/generatego/*.go"
-            - "cmd/generatets/*.go"
-            - "pkg/**/*.go"
-        # don't add generates key (otherwise will always execute)
+            - node scripts/run-timed.mjs "Schema generation" go run cmd/generateschema/main-generateschema.go
 
-    outdated:
-        desc: Check for outdated packages using npm-check-updates.
-        cmd: npx npm-check-updates@latest
+    generate:
+        desc: Regenerate Go RPC bindings and config schemas.
+        cmds:
+            - task: build:schema
+            - node scripts/run-timed.mjs "Go binding generation" go run cmd/generatego/main-generatego.go
 
     version:
-        desc: Get the current package version, or bump version if args are present. To pass args to `version.cjs`, add them after `--`. See `version.cjs` for usage definitions for the arguments.
+        desc: Get or bump the package version via version.cjs.
         cmd: node version.cjs {{.CLI_ARGS}}
 
-    dev:installgenie:
-        desc: quick shortcut to rebuild genie and install genie/wsh helpers for macos arm64
-        cmds:
-            - task: dev:installwsh
-
-    dev:installwsh:
-        desc: compatibility shortcut to rebuild genie and install genie/wsh helpers for macos arm64
-        requires:
-            vars:
-                - VERSION
-        cmds:
-            - task: build:wsh:internal
-              vars:
-                  GOOS: darwin
-                  GOARCH: arm64
-            - mkdir -p ~/Library/Application\ Support/genieterm-dev/bin
-            - cp dist/bin/genie-{{.VERSION}}-darwin.arm64 ~/Library/Application\ Support/genieterm-dev/bin/genie
-            - cp dist/bin/wsh-{{.VERSION}}-darwin.arm64 ~/Library/Application\ Support/genieterm-dev/bin/wsh
-
-    dev:clearconfig:
-        desc: Clear the config directory for genieterm-dev
-        cmd: "{{.RMRF}} ~/.config/genieterm-dev"
-
-    dev:cleardata:
-        desc: Clear the data directory for genieterm-dev
-        cmds:
-            - task: dev:cleardata:windows
-            - task: dev:cleardata:linux
-            - task: dev:cleardata:macos
-
-    check:ts:
-        desc: Typecheck TypeScript code (frontend and electron).
-        cmd: npx tsc --noEmit
-        deps:
-            - npm:install
-
-    v1:gate:
-        desc: "The merge gate: typecheck, lint, format, tests, Go checks, audits and preview QA."
-        aliases: [check]
-        cmd: node scripts/v1-gate.mjs {{.CLI_ARGS}}
-        deps:
-            - npm:install
-
-    v1:gate:package:
-        desc: The release gate. Runs the merge gate, then packages the app and verifies the installed build.
-        aliases: [check:release]
-        cmd: node scripts/v1-gate.mjs --package --installed {{.CLI_ARGS}}
-        deps:
-            - npm:install
-
     init:
-        desc: Initialize the project for development.
+        desc: Install Node and Go dependencies.
         cmds:
             - npm install
             - go mod tidy
 
-    dev:cleardata:windows:
-        internal: true
-        platforms: [windows]
-        cmd: '{{.RMRF}} %LOCALAPPDATA%\genieterm-dev\Data'
-
-    dev:cleardata:linux:
-        internal: true
-        platforms: [linux]
-        cmd: "rm -rf ~/.local/share/genieterm-dev"
-
-    dev:cleardata:macos:
-        internal: true
-        platforms: [darwin]
-        cmd: 'rm -rf ~/Library/Application\ Support/genieterm-dev'
-
-    npm:install:
-        desc: Runs `npm install`
-        internal: true
-        generates:
-            - node_modules/**/*
-            - package-lock.json
-        sources:
-            - package-lock.json
-            - package.json
-        # CI has already run npm ci; clean removes Task's checksum state, not node_modules.
-        cmd: |
-            if [ "$GENIETERM_DEPS_INSTALLED" = "1" ] && [ -f node_modules/.package-lock.json ]; then
-                echo "[npm:install] reusing dependencies installed by npm ci"
-            else
-                node scripts/run-timed.mjs "Dependency installation" npm install
-            fi
-
-    go:mod:tidy:
-        desc: Runs `go mod tidy`
-        internal: true
-        generates:
-            - go.sum
-        sources:
-            - go.mod
-        cmd: go mod tidy
-
-    copyfiles:*:*:
-        desc: Recursively copy directory and its contents.
-        internal: true
-        cmd: '{{if eq OS "windows"}}powershell -NoProfile -NonInteractive Copy-Item -Recurse -Force -Path {{index .MATCH 0}} -Destination {{index .MATCH 1}}{{else}}mkdir -p "$(dirname {{index .MATCH 1}})" && cp -r {{index .MATCH 0}} {{index .MATCH 1}}{{end}}'
-
     clean:
-        desc: clean make/dist directories
+        desc: Clean build and packaging outputs.
         cmds:
-            - cmd: '{{.RMRF}} "make"'
-              ignore_error: true
-            - cmd: '{{.RMRF}} "dist"'
-              ignore_error: true
-            # also clear Task's checksum cache: otherwise tasks with sources/generates
-            # (e.g. build:server -> dist/bin/wavesrv.*) are considered up-to-date and skip
-            # rebuilding even though clean just deleted their outputs, shipping an app with
-            # no backend binary.
-            - cmd: '{{.RMRF}} ".task"'
-              ignore_error: true
-
-    godoc:
-        desc: Start the Go documentation server for the root module
-        cmd: $(go env GOPATH)/bin/pkgsite -http=:6060
+            - rm -rf dist make .task native/target/GenieTerm.app native/target/GenieTerm-*.dmg native/target/GenieTerm-*.zip

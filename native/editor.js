@@ -26,10 +26,13 @@ window.mountEditor = (text, name, options, start, end) => {
   const media = matchMedia("(prefers-color-scheme: dark)");
   const theme = () => media.matches ? "vs-dark" : "vs";
   media.addEventListener("change", () => monaco.editor.setTheme(theme()));
+  const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const editor = monaco.editor.create(document.getElementById("editor"), {
     model, theme: theme(), ...options, automaticLayout: true, scrollBeyondLastLine: false,
+    smoothScrolling: !motion.matches, scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10, useShadows: false },
     copyWithSyntaxHighlighting: false, links: false, unicodeHighlight: { ambiguousCharacters: false, nonBasicASCII: false },
   });
+  motion.addEventListener("change", () => editor.updateOptions({ smoothScrolling: !motion.matches }));
   let composing = false;
   let sequence = 0;
   let prefix = text.startsWith("\uFEFF") ? 1 : 0;

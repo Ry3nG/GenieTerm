@@ -32,8 +32,8 @@ struct ForwardDefinition: Identifiable {
         guard let l = Int(local.isEmpty ? "0" : local), (0...65535).contains(l) else {
             throw WaveError("Enter a local port from 1 to 65535, or leave it blank for automatic assignment.")
         }
-        return ["id":id, "name":name.isEmpty ? String(r) : name, "remotehost":address.isEmpty ? "127.0.0.1" : address,
-                "remoteport":r, "localport":l, "restore":restore]
+        return ["id": id, "name": name.isEmpty ? String(r) : name, "remotehost": address.isEmpty ? "127.0.0.1" : address,
+                "remoteport": r, "localport": l, "restore": restore]
     }
 }
 
@@ -61,7 +61,7 @@ struct HostPort: Identifiable {
             if ports[id] == nil {
                 let owner = [listener["command"] as? String, pid == 0 ? nil : "PID \(pid)", listener["user"] as? String]
                     .compactMap { $0 }.joined(separator: " · ")
-                ports[id] = HostPort(id:id, port:port, owner:owner, addresses:[])
+                ports[id] = HostPort(id: id, port: port, owner: owner, addresses: [])
             }
             if ports[id]?.addresses.contains(address) == false { ports[id]?.addresses.append(address) }
         }
@@ -73,6 +73,7 @@ struct HostPort: Identifiable {
 struct PortsPane: View {
     let ctx: ToolContext
     let host: String
+    var generation = UUID()
     @State private var listeners = [HostPort]()
     @State private var partial = false
     @State private var tunnels = [ToolData]()
@@ -82,27 +83,37 @@ struct PortsPane: View {
     @State private var refresh = UUID()
     @State private var pending = false
     @State private var loading = true
+    @State private var pendingKey: String?
+    @State private var hoveredPort: String?
+    @State private var copiedTunnel: String?
 
     private func reload() async throws {
         if host != "local" {
-            tunnels = try await ctx.client.rpc("portforwardlist", ["connname":host]) as? [ToolData] ?? []
+            tunnels = try await ctx.client.rpc("portforwardlist", ["connname": host]) as? [ToolData] ?? []
         }
-        let response = try await ctx.client.rpc("remotelisteningports", NSNull(), route:"conn:" + host, timeoutMS:8000) as? ToolData
+        let response = try await ctx.client.rpc("remotelisteningports", NSNull(), route: "conn:" + host, timeoutMS: 8000) as? ToolData
         partial = response?["partial"] as? Bool == true
         listeners = HostPort.rows(response?["ports"] as? [ToolData] ?? [])
     }
 
     private func editor(_ initial: ForwardDefinition) {
-        ToolPanels.shared.show(initial.save ? "Saved Service" : "Forward Port", size:NSSize(width:420,height:400), in:ctx.anchor) { close in
-            ForwardEditor(ctx:ctx, host:host, initial:initial) { close(); refresh = UUID() }
+        ToolPanels.shared.show(initial.save ? "Saved Service" : "Forward Port",
+                               size: NSSize(width: 400, height: 420),
+                               fitContent: true,
+                               in: ctx.anchor) { close in
+            ForwardEditor(ctx: ctx, host: host, initial: initial) {
+                close()
+                refresh = UUID()
+            }
         }
     }
 
-    private func change(_ method: String, _ payload: ToolData) {
+    private func change(_ method: String, _ payload: ToolData, key: String) {
         guard !pending else { return }
         pending = true
+        pendingKey = key
         Task {
-            defer { pending = false }
+            defer { pending = false; pendingKey = nil }
             do {
                 _ = try await ctx.client.rpc(method, payload)
                 error = ""
@@ -114,7 +125,7 @@ struct PortsPane: View {
     private func browse(_ port: Int, address: String = "127.0.0.1") {
         guard (1...65535).contains(port) else { return }
         let host = address.contains(":") ? "[\(address)]" : address
-        ctx.open(["view":"web", "url":"http://\(host):\(port)"])
+        ctx.open(["view": "web", "url": "http://\(host):\(port)"])
     }
 
     private func endpoint(_ item: ToolData) -> String {
@@ -122,153 +133,300 @@ struct PortsPane: View {
         return "\(host.contains(":") ? "[\(host)]" : host):\(item["remoteport"] as? Int ?? 0)"
     }
 
-    private func icon(_ symbol: String, _ text: String, perform: @escaping () -> Void) -> some View {
-        Button(action: perform) {
-            Image(systemName:symbol).font(.system(size:12, weight:.medium))
-                .frame(width:23,height:25).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundColor(Color(nsColor:Chrome.secondary))
-            .help(text).accessibilityLabel(text)
-    }
-    private func title(_ text: String, count: Int) -> some View {
-        HStack {
-            Text(text).fontWeight(.semibold)
-            Text(String(count)).foregroundStyle(.secondary)
+    private func sectionHeader(_ text: String, count: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(text)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(Color(nsColor: Chrome.secondary))
+            Text(String(count))
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundColor(Color(nsColor: Chrome.secondary))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Color(nsColor: Chrome.control)))
             Spacer()
-        }.font(.system(size:12)).padding(.top,6)
+        }
+        .padding(.top, 6)
+        .padding(.bottom, 2)
     }
-    private func active(_ row: ToolData) -> some View {
+
+    private func activeCard(_ row: ToolData) -> some View {
+        let id = row["id"] as? String ?? ""
         let local = row["localport"] as? Int ?? 0
         let status = row["status"] as? String ?? ""
+        let isActive = status == "active" && local > 0
         let message = row["error"] as? String ?? ""
-        return VStack(alignment:.leading, spacing:3) {
-            HStack(spacing:5) {
-                Circle().fill(status == "active" ? Color.green : .orange).frame(width:6,height:6)
-                Text(String(local) + " → " + endpoint(row)).font(.system(size:12,weight:.medium,design:.monospaced))
-                    .truncationMode(.middle).lineLimit(1).help(endpoint(row))
+        let isCopied = copiedTunnel == id && !id.isEmpty
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle().fill(isActive ? Color.green : .orange).frame(width: 7, height: 7)
+                    Text((local > 0 ? String(local) : "—") + " → " + endpoint(row))
+                        .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+                        .foregroundColor(Color(nsColor: Chrome.text))
+                        .truncationMode(.middle)
+                        .lineLimit(1)
+                        .help(endpoint(row))
+                }
+                Text(message.isEmpty ? status.capitalized : message)
+                    .font(.system(size: 11))
+                    .foregroundColor(Color(nsColor: Chrome.secondary))
+                    .lineLimit(1)
+                    .help(message)
             }
-            HStack(spacing:3) {
-                Text(message.isEmpty ? status.capitalized : message).foregroundStyle(.secondary)
-                    .lineLimit(1).help(message).font(.caption)
-                Spacer(minLength:2)
-                icon("arrow.up.forward.square","Open") { browse(local) }.disabled(status != "active")
-                icon("doc.on.doc","Copy address") { copyToolText("http://127.0.0.1:\(local)") }
-                icon("bookmark","Save service") {
-                    var definition = ForwardDefinition(port:row["remoteport"] as? Int ?? 0)
-                    definition.local = String(local)
+            Spacer(minLength: 4)
+            HStack(spacing: 2) {
+                GTIconButton(symbol: "arrow.up.forward.square", label: "Open in Browser") { browse(local) }
+                    .disabled(!isActive)
+                GTIconButton(symbol: isCopied ? "checkmark" : "doc.on.doc",
+                             label: isCopied ? "Copied" : "Copy address",
+                             tint: isCopied ? .green : nil) {
+                    copyToolText("http://127.0.0.1:\(local)")
+                    copiedTunnel = id
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                        if copiedTunnel == id { copiedTunnel = nil }
+                    }
+                }
+                .disabled(!isActive)
+                GTIconButton(symbol: "bookmark", label: "Save service") {
+                    var definition = ForwardDefinition(port: row["remoteport"] as? Int ?? 0)
+                    definition.local = local > 0 ? String(local) : ""
                     definition.address = row["remotehost"] as? String ?? "127.0.0.1"
                     definition.save = true
                     editor(definition)
                 }
-                icon("stop.circle","Stop forwarding") { change("portforwardstop", ["id":row["id"] ?? ""]) }
-            }
-        }.padding(9).background(RoundedRectangle(cornerRadius:7).fill(Color(nsColor:Chrome.raised)))
-    }
-    private func service(_ row: ToolData) -> some View {
-        HStack(spacing:3) {
-            VStack(alignment:.leading, spacing:2) {
-                Text(row["name"] as? String ?? endpoint(row)).font(.body.weight(.medium))
-                Text(endpoint(row)).foregroundStyle(.secondary).font(.caption)
-            }.lineLimit(1).truncationMode(.middle)
-            Spacer(minLength:2)
-            icon("play.fill","Start service") { change("portforwardstart", row.merging(["connname":host]) { _,b in b }) }
-            icon("pencil","Edit service") { editor(ForwardDefinition(saved:row)) }
-            icon("trash","Forget service") {
-                if confirmAction("Forget saved service?", endpoint(row)) {
-                    change("updatesavedportservice", ["host":host,"service":row,"remove":true])
+                if pendingKey == "tunnel:" + id {
+                    GTSpinner(size: 13)
+                        .padding(.horizontal, 6)
+                } else {
+                    GTIconButton(symbol: "stop.circle", label: "Stop forwarding") {
+                        change("portforwardstop", ["id": id], key: "tunnel:" + id)
+                    }
+                    .disabled(pending)
                 }
             }
-        }.padding(9).background(RoundedRectangle(cornerRadius:7).fill(Color(nsColor:Chrome.raised)))
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: Chrome.raised)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(Color(nsColor: pendingKey == "tunnel:" + id ? Chrome.accent : Chrome.line), lineWidth: 1))
+        .opacity(pending && pendingKey != "tunnel:" + id ? 0.55 : 1)
     }
-    private func listener(_ row: HostPort) -> some View {
-        HStack(spacing:8) {
-            Text(String(row.port)).font(.system(size:12, weight:.medium, design:.monospaced)).frame(width:41, alignment:.leading)
-            VStack(alignment:.leading, spacing:2) {
-                if !row.owner.isEmpty { Text(row.owner).help(row.owner).font(.system(size:12)) }
-                Text(row.scope).font(.caption).foregroundStyle(.secondary).help(row.addresses.joined(separator:", "))
-            }.lineLimit(1)
-            Spacer(minLength:2)
+
+    private func serviceCard(_ row: ToolData) -> some View {
+        let key = "service:" + (row["id"] as? String ?? endpoint(row))
+        let busyRow = pendingKey == key
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row["name"] as? String ?? endpoint(row))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(Color(nsColor: Chrome.text))
+                Text(endpoint(row))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(Color(nsColor: Chrome.secondary))
+            }
+            .lineLimit(1)
+            .truncationMode(.middle)
+            Spacer(minLength: 4)
+            if busyRow {
+                GTSpinner(size: 13)
+                    .padding(.horizontal, 6)
+            } else {
+                HStack(spacing: 2) {
+                    GTIconButton(symbol: "play.fill", label: "Start service") {
+                        change("portforwardstart", row.merging(["connname": host]) { _, b in b }, key: key)
+                    }
+                    GTIconButton(symbol: "pencil", label: "Edit service") {
+                        editor(ForwardDefinition(saved: row))
+                    }
+                    GTIconButton(symbol: "trash", label: "Forget service") {
+                        if confirmAction("Forget saved service?", endpoint(row)) {
+                            change("updatesavedportservice", ["host": host, "service": row, "remove": true], key: key)
+                        }
+                    }
+                }
+                .disabled(pending)
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: Chrome.raised)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(Color(nsColor: busyRow ? Chrome.accent : Chrome.line), lineWidth: 1))
+        .opacity(pending && !busyRow ? 0.55 : 1)
+    }
+
+    private func listenerRow(_ row: HostPort, isLast: Bool) -> some View {
+        let hot = hoveredPort == row.id
+        return HStack(spacing: 10) {
+            Text(String(row.port))
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundColor(Color(nsColor: Chrome.text))
+                .frame(width: 52, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                if !row.owner.isEmpty {
+                    Text(row.owner)
+                        .font(.system(size: 12))
+                        .foregroundColor(Color(nsColor: Chrome.text))
+                        .help(row.owner)
+                }
+                Text(row.scope)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(Color(nsColor: Chrome.secondary))
+                    .help(row.addresses.joined(separator: ", "))
+            }
+            .lineLimit(1)
+            Spacer(minLength: 6)
             if host == "local" {
-                icon("arrow.up.forward.square","Open") { browse(row.port,address:row.address) }
+                GTIconButton(symbol: "arrow.up.forward.square", label: "Open in Browser") {
+                    browse(row.port, address: row.address)
+                }
             } else {
                 Button("Forward") {
-                    var definition = ForwardDefinition(port:row.port)
+                    var definition = ForwardDefinition(port: row.port)
                     definition.address = row.address
                     editor(definition)
-                }.buttonStyle(.link).controlSize(.small)
+                }
+                .buttonStyle(GTButtonStyle(role: hot ? .secondary : .ghost, compact: true))
             }
-        }.padding(.horizontal,6).frame(minHeight:34)
-        .overlay(alignment:.bottom) { Color(nsColor:Chrome.line).frame(height:1) }
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: 40)
+        .background(hot ? Color(nsColor: Chrome.hover).opacity(0.65) : .clear)
+        .overlay(alignment: .bottom) {
+            if !isLast {
+                Color(nsColor: Chrome.subtleLine).frame(height: 1).padding(.horizontal, 10)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { inside in
+            if inside { hoveredPort = row.id } else if hoveredPort == row.id { hoveredPort = nil }
+        }
     }
+
     var body: some View {
-        let matches = listeners.filter { filter.isEmpty || String($0.port).contains(filter)
-            || $0.owner.localizedCaseInsensitiveContains(filter) || $0.scope.localizedCaseInsensitiveContains(filter) }
-        VStack(alignment: .leading, spacing:8) {
-            HStack(spacing:6) {
-                TextField("Filter listening ports", text:$filter).textFieldStyle(.roundedBorder)
-                if !filter.isEmpty { icon("xmark.circle.fill","Clear filter") { filter = "" } }
-                icon("arrow.clockwise","Refresh ports") { error = ""; refresh = UUID() }
-                if host != "local" { Button("Forward…") { editor(ForwardDefinition()) }.controlSize(.small) }
-            }
-            if !error.isEmpty {
-                HStack {
-                    Text(error).lineLimit(3).help(error).foregroundStyle(.orange).textSelection(.enabled)
-                    Spacer()
-                    Button("Refresh") { refresh = UUID() }.controlSize(.small)
+        let matches = listeners.filter {
+            filter.isEmpty || String($0.port).contains(filter)
+                || $0.owner.localizedCaseInsensitiveContains(filter)
+                || $0.scope.localizedCaseInsensitiveContains(filter)
+        }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                GTSearchField("Filter listening ports", text: $filter) {
+                    if pending || loading {
+                        GTSpinner(size: 12)
+                    } else {
+                        Text(String(matches.count))
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundColor(Color(nsColor: Chrome.secondary))
+                    }
+                }
+                GTIconButton(symbol: "arrow.clockwise", label: "Refresh ports", size: 28, symbolSize: 12) {
+                    error = ""
+                    refresh = UUID()
+                }
+                if host != "local" {
+                    Button("Forward…") { editor(ForwardDefinition()) }
+                        .buttonStyle(.gtSecondary)
                 }
             }
+
+            if !error.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.orange)
+                    Text(error)
+                        .font(.system(size: 12))
+                        .lineLimit(3)
+                        .help(error)
+                        .foregroundColor(.orange)
+                        .textSelection(.enabled)
+                    Spacer()
+                    Button("Retry") { error = ""; refresh = UUID() }
+                        .buttonStyle(.gtSecondaryCompact)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.orange.opacity(0.1)))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.orange.opacity(0.3), lineWidth: 1))
+            }
+
             ScrollView {
-                LazyVStack(alignment:.leading, spacing:5) {
+                LazyVStack(alignment: .leading, spacing: 6) {
                     if !tunnels.isEmpty {
-                        title("Active forwards", count:tunnels.count)
-                        ForEach(Array(tunnels.enumerated()), id:\.offset) { _, row in active(row) }
+                        sectionHeader("Active Forwards", count: tunnels.count)
+                        ForEach(Array(tunnels.enumerated()), id: \.offset) { _, row in activeCard(row) }
                     }
                     if !saved.isEmpty {
-                        title("Saved services", count:saved.count)
-                        ForEach(Array(saved.enumerated()), id:\.offset) { _, row in service(row) }
+                        sectionHeader("Saved Services", count: saved.count)
+                        ForEach(Array(saved.enumerated()), id: \.offset) { _, row in serviceCard(row) }
                     }
-                    title("Listening ports", count:matches.count)
-                    if loading { ProgressView().controlSize(.small) }
-                    else if matches.isEmpty && error.isEmpty {
+                    sectionHeader("Listening Ports", count: matches.count)
+                    if partial {
+                        Text("Some process names are unavailable.")
+                            .font(.system(size: 11))
+                            .foregroundColor(Color(nsColor: Chrome.secondary))
+                    }
+                    if loading && listeners.isEmpty {
+                        GTSkeletonList(rows: 5, rowHeight: 40)
+                    } else if matches.isEmpty && error.isEmpty {
                         Text(filter.isEmpty ? "No listening ports" : "No matching ports")
-                            .foregroundStyle(.secondary).padding(.vertical,6)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(Color(nsColor: Chrome.secondary))
+                            .padding(.vertical, 14)
+                    } else if !matches.isEmpty {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(matches.enumerated()), id: \.element.id) { index, row in
+                                listenerRow(row, isLast: index == matches.count - 1)
+                            }
+                        }
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: Chrome.raised)))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(nsColor: Chrome.line), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
-                    if partial { Text("Some process names are unavailable.").font(.caption).foregroundStyle(.secondary) }
-                    ForEach(matches) { listener($0) }
-                }.disabled(pending)
+                }
             }
-        }.task(id: refresh) {
+        }
+        .task(id: "\(refresh.uuidString)-\(generation.uuidString)") {
             loading = true
             error = ""
-            do {
-                if host != "local" {
-                    let config = try await ctx.client.rpc("getfullconfig", NSNull()) as? ToolData
-                    let conn = (config?["connections"] as? ToolData)?[host] as? ToolData
+            if host != "local" {
+                if let config = try? await ctx.client.rpc("getfullconfig", NSNull()) as? ToolData {
+                    let conn = (config["connections"] as? ToolData)?[host] as? ToolData
                     saved = conn?["conn:services"] as? [ToolData] ?? []
                 }
-                while !Task.isCancelled {
+            }
+            while !Task.isCancelled {
+                do {
                     try await reload()
+                    error = ""
                     loading = false
-                    try await Task.sleep(nanoseconds: 8_000_000_000)
+                } catch {
+                    if !Task.isCancelled {
+                        loading = false
+                        self.error = "Couldn’t refresh ports. " + error.localizedDescription
+                    }
                 }
-            } catch {
-                if !Task.isCancelled {
-                    loading = false
-                    self.error = "Couldn’t refresh ports. " + error.localizedDescription
-                }
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
             }
         }
     }
 }
 
 @MainActor
-private struct ForwardEditor: View {
+struct ForwardEditor: View {
     let ctx: ToolContext
     let host: String
     @State var initial: ForwardDefinition
     let close: () -> Void
     @State private var error = ""
-    @State private var request: Task<Void,Never>?
+    @State private var request: Task<Void, Never>?
+    @FocusState private var focusField: Field?
+    private enum Field { case remote, local }
     private var busy: Bool { request != nil }
+
     private func apply(start: Bool, open: Bool = false) {
         guard !busy else { return }
         error = ""
@@ -278,14 +436,14 @@ private struct ForwardEditor: View {
             do {
                 var service = try initial.fields()
                 if initial.save {
-                    _ = try await ctx.client.rpc("updatesavedportservice", ["host":host,"service":service])
+                    _ = try await ctx.client.rpc("updatesavedportservice", ["host": host, "service": service])
                     saved = true
                 }
                 if start {
                     service["connname"] = host
                     let tunnel = try await ctx.client.rpc("portforwardstart", service) as? ToolData
                     if open, let port = tunnel?["localport"] as? Int, (1...65535).contains(port) {
-                        ctx.open(["view":"web","url":"http://127.0.0.1:\(port)"])
+                        ctx.open(["view": "web", "url": "http://127.0.0.1:\(port)"])
                     }
                 }
                 close()
@@ -296,41 +454,112 @@ private struct ForwardEditor: View {
             }
         }
     }
-    private func field(_ label: String, text: Binding<String>, hint: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            TextField(hint, text: text).textFieldStyle(.roundedBorder).accessibilityLabel(label)
+
+    private func labeledField(_ label: String, text: Binding<String>, hint: String, monospaced: Bool = true, field: Field? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundColor(Color(nsColor: Chrome.secondary))
+            TextField(hint, text: text)
+                .textFieldStyle(.plain)
+                .font(monospaced ? .system(size: 12.5, design: .monospaced) : .system(size: 12.5))
+                .focused($focusField, equals: field)
+                .onSubmit { apply(start: true) }
+                .padding(.horizontal, 9)
+                .frame(height: 30)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: Chrome.control)))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color(nsColor: focusField == field && field != nil ? Chrome.accent : Chrome.line), lineWidth: 1))
+                .accessibilityLabel(label)
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing:10) {
-            Label(host, systemImage:"server.rack").lineLimit(1).truncationMode(.middle).font(.body.weight(.medium))
-            ScrollView {
-                VStack(alignment: .leading, spacing: 9) {
-                    field("Remote host", text: $initial.address, hint: "127.0.0.1")
-                    HStack(spacing: 9) {
-                        field("Remote port", text: $initial.remote, hint: "Required")
-                        field("Local port", text: $initial.local, hint: "Automatic")
-                    }
-                    Toggle("Save service", isOn: $initial.save)
-                    if initial.save {
-                        field("Service name", text: $initial.name, hint: "Optional")
-                        Toggle("Restore on connect", isOn: $initial.restore)
-                    }
-                }.disabled(busy).padding(4)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 7) {
+                Image(systemName: "server.rack")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(Color(nsColor: Chrome.accent))
+                Text(host)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(Color(nsColor: Chrome.text))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
             }
-            if !error.isEmpty { Text(error).lineLimit(3).help(error).foregroundStyle(.orange).textSelection(.enabled) }
-            HStack {
-                Button("Cancel") { request?.cancel(); close() }
-                Spacer(minLength:2)
-                if busy { ProgressView().controlSize(.small) }
-                else {
-                    if initial.save { Button("Save") { apply(start:false) } }
-                    Button("Forward") { apply(start:true) }.keyboardShortcut(.defaultAction)
-                    Button("Forward & Open") { apply(start:true, open:true) }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(nsColor: Chrome.panel)))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color(nsColor: Chrome.subtleLine), lineWidth: 1))
+
+            VStack(alignment: .leading, spacing: 10) {
+                labeledField("Remote host", text: $initial.address, hint: "127.0.0.1")
+                HStack(spacing: 10) {
+                    labeledField("Remote port", text: $initial.remote, hint: "Required", field: .remote)
+                    labeledField("Local port", text: $initial.local, hint: "Automatic", field: .local)
+                }
+                Toggle("Save service", isOn: $initial.save)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 12.5))
+                    .padding(.top, 2)
+                if initial.save {
+                    labeledField("Service name", text: $initial.name, hint: "Optional", monospaced: false)
+                    Toggle("Restore on connect", isOn: $initial.restore)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 12.5))
                 }
             }
-        }.controlSize(.small).onDisappear { request?.cancel() }
+            .disabled(busy)
+
+            if !error.isEmpty {
+                Text(error)
+                    .font(.system(size: 12))
+                    .lineLimit(3)
+                    .help(error)
+                    .foregroundColor(.orange)
+                    .textSelection(.enabled)
+            }
+
+            if busy {
+                GTProgressBar()
+            } else {
+                Color(nsColor: Chrome.subtleLine).frame(height: 1)
+            }
+
+            HStack(spacing: 8) {
+                Button("Cancel") { request?.cancel(); close() }
+                    .buttonStyle(.gtSecondary)
+                Spacer(minLength: 4)
+                if busy {
+                    HStack(spacing: 7) {
+                        GTSpinner(size: 12)
+                        Text(initial.save && initial.remote.isEmpty ? "Saving…" : "Forwarding…")
+                            .font(.system(size: 12))
+                            .foregroundColor(Color(nsColor: Chrome.secondary))
+                    }
+                } else {
+                    if initial.save {
+                        Button("Save") { apply(start: false) }
+                            .buttonStyle(.gtSecondary)
+                    }
+                    Button("Forward & Open") { apply(start: true, open: true) }
+                        .buttonStyle(.gtSecondary)
+                    Button("Forward") { apply(start: true) }
+                        .buttonStyle(.gtPrimary)
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .onAppear {
+            focusField = initial.remote.isEmpty ? .remote : .local
+            DispatchQueue.main.async { ToolPanels.shared.relayout(in: ctx.anchor?.window) }
+        }
+        .onChange(of: initial.save) { _ in
+            DispatchQueue.main.async { ToolPanels.shared.relayout(in: ctx.anchor?.window) }
+        }
+        .onChange(of: error) { _ in
+            DispatchQueue.main.async { ToolPanels.shared.relayout(in: ctx.anchor?.window) }
+        }
+        .onDisappear { request?.cancel() }
     }
 }

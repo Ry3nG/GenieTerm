@@ -54,6 +54,8 @@ final class WaveClient {
     private var needsRegistration = true
 
     init(profile: URL? = nil) {
+        // Keep the native profile folder distinct from 1.x Desktop's lowercase "genieterm" directory
+        // on case-insensitive APFS, and preserve 1.8 Native/Preview profiles seamlessly.
         let home = profile ?? environment["GENIETERM_NATIVE_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Application Support/GenieTerm Native", isDirectory: true)

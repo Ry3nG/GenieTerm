@@ -9,8 +9,7 @@ struct TerminalPreferences {
     init(_ config: ToolData) {
         let settings = config["settings"] as? ToolData ?? [:]
         var defaults = Self.options(settings)
-        // These two settings are Go bools with omitempty. Full config already
-        // includes built-in defaults, so an absent value means false.
+        // Older full-config responses omit these flags when their effective value is false.
         defaults["term:commandcomposer"] = settings["term:commandcomposer"] as? Bool ?? false
         defaults["app:rightclickpaste"] = settings["app:rightclickpaste"] as? Bool ?? false
         defaults["commandai:inline"] = settings["commandai:inline"]
@@ -56,8 +55,11 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
     let client: WaveClient
     private(set) var windows: [String: WorkspaceWindow] = [:]
     private(set) var tabs: [String: WorkspaceTab] = [:]
+    private var retainedTools: [NSWindow: NativeToolView] = [:]
+    var hasOpenWindows: Bool { !windows.isEmpty || !retainedTools.isEmpty }
     private var names: [String: String] = [:]
     private var recentTabs: [String] = []
+    private var recentWindows: [String] = []
     private(set) var workspaces: [(String, String)] = []
     private var orderKey = ""
     private var observers = [UUID]()
@@ -66,8 +68,16 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
     private var pendingRefresh = Set<String>()
     private(set) var stopping = false
     var current: WorkspaceWindow? {
-        NSApp.keyWindow as? WorkspaceWindow ?? NSApp.mainWindow as? WorkspaceWindow ?? windows.values.first
+        if let key = NSApp.keyWindow as? WorkspaceWindow, windows[key.id] === key { return key }
+        if let main = NSApp.mainWindow as? WorkspaceWindow, windows[main.id] === main { return main }
+        for id in recentWindows.reversed() {
+            if let window = windows[id] { return window }
+        }
+        return windows.values.first
     }
+
+    func tabTitle(_ id: String) -> String { names[id] ?? "Tab" }
+    func rememberTabName(_ id: String, name: String) { names[id] = name }
 
     init(client: WaveClient) { self.client = client }
 
@@ -140,7 +150,11 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
     }
 
     func newWindow(workspaceID: String = "") async throws {
-        if let window = window(for: workspaceID) { window.makeKeyAndOrderFront(nil); return }
+        if let window = window(for: workspaceID) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
         let record = try await client.service("window", "CreateWindow", [NSNull(), workspaceID])
         guard let state = record as? [String: Any] else { throw Self.failure("Window creation failed") }
         try await showWindow(state)
@@ -153,6 +167,8 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         let window = WorkspaceWindow(id: id, workspaceID: workspaceID, state: state)
         window.host.configure(Self.settings)
         windows[id] = window
+        recentWindows.removeAll { $0 == id }
+        recentWindows.append(id)
         window.host.action = { [weak self, weak window] name, value in
             guard let self, let window else { return }
             self.dispatch(name, value: value, in: window)
@@ -199,6 +215,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         ToolPanels.shared.dismiss(in: window)
         if let existing = self.window(for: id) {
             updateWorkspaceNames()
+            if existing.isMiniaturized { existing.deminiaturize(nil) }
             existing.makeKeyAndOrderFront(nil)
             return
         }
@@ -240,10 +257,10 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         try await activate(id, in: window, persist: false)
     }
 
-    func activate(_ id: String, in window: WorkspaceWindow, persist: Bool = true) async throws {
+    func activate(_ id: String, in window: WorkspaceWindow, persist: Bool = true, approvedRemoval: String? = nil) async throws {
         guard window.tabIDs.contains(id) else { throw Self.failure("Tab does not belong to this workspace") }
         if persist { _ = try await client.service("workspace", "SetActiveTab", [window.workspaceID, id]) }
-        let tab = try await load(id, in: window)
+        let tab = try await load(id, in: window, approvedRemoval: approvedRemoval)
         if let old = window.active, old !== tab, old.multiInput { old.setMultiInput(false) }
         if window.active !== tab { ToolPanels.shared.dismiss(in: window) }
         window.active = tab
@@ -287,7 +304,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
 
     func tabName(_ tab: WorkspaceTab) -> String { names[tab.id] ?? "Tab" }
 
-    private func load(_ id: String, in window: WorkspaceWindow) async throws -> WorkspaceTab {
+    private func load(_ id: String, in window: WorkspaceWindow, approvedRemoval: String? = nil) async throws -> WorkspaceTab {
         var record = try await object("tab:" + id)
         if (record["blockids"] as? [String] ?? []).isEmpty {
             _ = try await client.rpc("createblock", ["tabid": id, "focused": true, "blockdef": ["meta": ["view": "term", "controller": "shell"]]])
@@ -318,7 +335,8 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
                 if let pane = tab.panes[bid] { update(pane, object: item) }
                 else { try mount(item, id: bid, in: tab, frame: window.host.paneFrame) }
             }
-            for key in Array(tab.panes.keys) where !blockIDs.contains(key) { dispose(key, from: tab) }
+            if let approvedRemoval, !blockIDs.contains(approvedRemoval) { dispose(approvedRemoval, from: tab) }
+            await reviewBackendRemoval(tab.panes.keys.filter { !blockIDs.contains($0) }, from: tab)
             tab.rebuild()
             try await saveLayout(tab, state: data)
         }
@@ -358,6 +376,12 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
             terminal.presentTool = { [weak self, weak tab] action in
                 guard let self, let pane = tab?.panes[id] else { return }
                 showTool(action, client: self.client, terminal: pane.terminal, block: pane.object, open: open)
+            }
+            terminal.fontSizeChanged = { [weak self] size in
+                guard let self else { return }
+                self.enqueue {
+                    _ = try await self.client.service("object", "UpdateObjectMeta", ["block:" + id, ["term:fontsize": size]])
+                }
             }
             try terminal.open(client: client, tabID: tab.id, block: item)
             body = terminal
@@ -417,13 +441,51 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         enqueue { self.trimCache() }
     }
 
+    private func unmount(_ id: String, from tab: WorkspaceTab) -> BlockPane? {
+        guard let pane = tab.panes.removeValue(forKey: id) else { return nil }
+        for slot in Array(pane.apps.keys) { removeApp(slot, from: pane) }
+        pane.removeFromSuperview()
+        client.unregisterRoute("feblock:" + id)
+        return pane
+    }
+
     func dispose(_ id: String, from tab: WorkspaceTab) {
-        if let pane = tab.panes.removeValue(forKey: id) {
-            for slot in Array(pane.apps.keys) { removeApp(slot, from: pane) }
-            pane.lifecycle?.dispose()
-            pane.removeFromSuperview()
-            client.unregisterRoute("feblock:" + id)
+        unmount(id, from: tab)?.lifecycle?.dispose()
+    }
+
+    private func reviewBackendRemoval(_ ids: [String], from tab: WorkspaceTab) async {
+        for id in ids {
+            guard let pane = tab.panes[id], let tool = pane.body as? NativeToolView else {
+                dispose(id, from: tab)
+                continue
+            }
+            let review = CloseReview()
+            defer { review.finish() }
+            if await tool.canClose(review) { dispose(id, from: tab); continue }
+
+            // The block is already gone on the server. Keep the live editor or download
+            // in its own window so the user can finish without a dangling workspace route.
+            guard unmount(id, from: tab) != nil else { continue }
+            tool.detachFromBlock()
+            tool.removeFromSuperview()
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: max(640, tool.bounds.width), height: max(420, tool.bounds.height)),
+                                  styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+            window.title = ((tool as? NativeFilesView)?.location.name ?? pane.title) + " — Block closed"
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.contentView = tool
+            retainedTools[window] = tool
+            window.center()
+            window.makeKeyAndOrderFront(nil)
+            tool.focus()
         }
+    }
+
+    private func closeRetainedTool(_ window: NSWindow) {
+        retainedTools.removeValue(forKey: window)?.dispose()
+        ToolPanels.shared.dismiss(in: window)
+        window.delegate = nil
+        window.close()
     }
 
     func discard(_ tab: WorkspaceTab, keepName: Bool = false) {
@@ -435,8 +497,16 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         if !keepName { names[tab.id] = nil }
     }
 
-    func canClose(workspace: String? = nil) -> Bool {
-        tabs.values.filter { workspace == nil || $0.workspaceID == workspace }.allSatisfy { $0.canClose() }
+    func canClose(_ review: CloseReview, workspace: String? = nil) async -> Bool {
+        for tab in Array(tabs.values) where workspace == nil || tab.workspaceID == workspace {
+            if await !tab.canClose(review) { return false }
+        }
+        if workspace == nil {
+            for tool in Array(retainedTools.values) {
+                if await !tool.canClose(review) { return false }
+            }
+        }
+        return true
     }
 
     func confirmClosing(_ panes: [BlockPane], title: String, key: String, always: Bool = false) -> Bool {
@@ -453,12 +523,12 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
     }
 
     private var quittingLastWindow = false
-    func canQuit(checkActivity: Bool) -> Bool {
+    func confirmQuitActivity(checkActivity: Bool) -> Bool {
         let key = quittingLastWindow ? "window:confirmclose" : "app:confirmquit"
         if checkActivity && !confirmClosing(tabs.values.flatMap { $0.panes.values }, title: "Quit GenieTerm?", key: key) {
             return false
         }
-        return canClose()
+        return true
     }
 
     func stop() async {
@@ -475,6 +545,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
             window.orderOut(nil)
         }
         for tab in Array(tabs.values) { discard(tab) }
+        for window in Array(retainedTools.keys) { closeRetainedTool(window) }
         windows.removeAll()
     }
 
@@ -483,13 +554,23 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         frameWrites.removeValue(forKey: window.id)?.cancel()
         for tab in Array(tabs.values) where tab.workspaceID == window.workspaceID { discard(tab) }
         windows[window.id] = nil
+        recentWindows.removeAll { $0 == window.id }
         window.delegate = nil
         window.close()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if let tool = retainedTools[sender] {
+            enqueue {
+                guard self.retainedTools[sender] === tool else { return }
+                let review = CloseReview()
+                defer { review.finish() }
+                if await tool.canClose(review) { self.closeRetainedTool(sender) }
+            }
+            return false
+        }
         guard let window = sender as? WorkspaceWindow else { return true }
-        if windows.count == 1, Self.settings["window:savelastwindow"] as? Bool == true {
+        if windows.count == 1, retainedTools.isEmpty, Self.settings["window:savelastwindow"] as? Bool == true {
             quittingLastWindow = true
             NSApp.terminate(nil)
             quittingLastWindow = false
@@ -513,10 +594,12 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
             let confirmed = warnings.isEmpty
                 ? self.confirmClosing(panes, title: "Close this window?", key: "window:confirmclose")
                 : confirmAction("Close this window?", warnings.joined(separator: "\n\n"))
-            guard confirmed, self.canClose(workspace: window.workspaceID) else { return }
+            let review = CloseReview()
+            defer { review.finish() }
+            guard confirmed, await self.canClose(review, workspace: window.workspaceID) else { return }
             _ = try await self.client.service("window", "CloseWindow", [window.id, true])
             self.remove(window)
-            if self.windows.isEmpty {
+            if !self.hasOpenWindows {
                 // A floating tool window can prevent AppKit's last-window callback.
                 // Schedule termination outside this queue so stop() can await it.
                 NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
@@ -527,10 +610,25 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) {
         guard let window = notification.object as? WorkspaceWindow else { return }
+        recentWindows.removeAll { $0 == window.id }
+        recentWindows.append(window.id)
+        window.refreshKeyChrome()
         resume(window)
         enqueue {
             if self.windows[window.id] != nil { _ = try await self.client.service("client", "FocusWindow", [window.id]) }
         }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        if let window = notification.object as? WorkspaceWindow { window.refreshKeyChrome() }
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        if let window = notification.object as? WorkspaceWindow { window.host.needsLayout = true }
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        if let window = notification.object as? WorkspaceWindow { window.host.needsLayout = true }
     }
 
     private func resume(_ window: WorkspaceWindow) {
@@ -546,7 +644,8 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
     func windowDidMove(_ notification: Notification) { windowDidResize(notification) }
 
     func windowDidResize(_ notification: Notification) {
-        guard let window = notification.object as? WorkspaceWindow else { return }
+        guard let window = notification.object as? WorkspaceWindow,
+              !window.styleMask.contains(.fullScreen), !window.isMiniaturized else { return }
         frameWrites[window.id]?.cancel()
         frameWrites[window.id] = Task {
             do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
@@ -555,6 +654,7 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
     }
 
     private func saveFrame(_ window: WorkspaceWindow) async throws {
+        guard !window.styleMask.contains(.fullScreen), !window.isMiniaturized else { return }
         let frame = window.frame
         _ = try await client.service("window", "SetWindowPosAndSize",
             [window.id, ["x": Int(frame.minX), "y": Int(frame.minY)], ["width": Int(frame.width), "height": Int(frame.height)]])
@@ -573,7 +673,9 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
             let meta = obj["meta"] as? [String: Any] ?? [:]
             if meta["view"] as? String != pane.meta["view"] as? String {
                 enqueue {
-                    guard tab.panes[id] === pane, pane.lifecycle?.canClose() != false else { return }
+                    let review = CloseReview()
+                    defer { review.finish() }
+                    guard tab.panes[id] === pane, await pane.lifecycle?.canClose(review) != false else { return }
                     self.dispose(id, from: tab)
                     self.refreshSoon(tab.id)
                 }
@@ -611,13 +713,23 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
                 let ws = try await self.object("workspace:" + id)
                 if ws["tabids"] as? [String] != window.tabIDs || ws["activetabid"] as? String != window.active?.id {
                     for tid in window.tabIDs where !(ws["tabids"] as? [String] ?? []).contains(tid) {
-                        if let tab = self.tabs[tid] { self.discard(tab) }
+                        if let tab = self.tabs[tid] {
+                            await self.reviewBackendRemoval(Array(tab.panes.keys), from: tab)
+                            self.discard(tab)
+                        }
                     }
                     try await self.present(window)
                 }
             } else if let tab = self.tabs[id], let window = self.window(for: tab.workspaceID), window.active === tab {
                 let previous = tab.view
-                _ = try await self.load(id, in: window)
+                do { _ = try await self.load(id, in: window) }
+                catch {
+                    // A tab update can arrive before the workspace announces its removal.
+                    let ws = try await self.object("workspace:" + tab.workspaceID)
+                    guard let current = ws["tabids"] as? [String], !current.contains(id) else { throw error }
+                    self.refreshSoon(tab.workspaceID)
+                    return
+                }
                 if previous !== tab.view || tab.view?.window == nil { window.host.show(tab); self.updateTitles(window) }
             }
         }
@@ -628,7 +740,15 @@ final class WorkspaceManager: NSObject, NSWindowDelegate {
         case "electron:updateactivetab":
             if let id = (event["data"] as? [String: Any])?["workspaceid"] as? String { refreshSoon(id) }
         case "electron:closewindow":
-            if let id = event["data"] as? String { enqueue { if let window = self.windows[id] { self.remove(window) } } }
+            if let id = event["data"] as? String {
+                enqueue {
+                    guard let window = self.windows[id] else { return }
+                    for tab in Array(self.tabs.values) where tab.workspaceID == window.workspaceID {
+                        await self.reviewBackendRemoval(Array(tab.panes.keys), from: tab)
+                    }
+                    self.remove(window)
+                }
+            }
         default: break
         }
     }

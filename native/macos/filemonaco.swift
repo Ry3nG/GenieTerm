@@ -10,7 +10,7 @@ private final class EditorAssets: NSObject, WKURLSchemeHandler, WKScriptMessageH
         <!doctype html><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src genie-editor:; worker-src blob:; style-src 'unsafe-inline' genie-editor:; font-src data:; img-src data:; connect-src genie-editor:; form-action 'none'; base-uri 'none'">
         <link rel="stylesheet" href="main.css">
-        <style>html,body,#editor { margin:0; width:100%; height:100%; overflow:hidden }</style>
+        <style>:root { color-scheme: light dark } html,body,#editor { margin:0; width:100%; height:100%; overflow:hidden; background:transparent } @media (prefers-color-scheme: dark) { html,body,#editor { background:#111216 } }</style>
         <div id="editor"></div><script src="main.js"></script>
         """
     weak var view: AdvancedEditor?
@@ -63,6 +63,8 @@ private final class EditorAssets: NSObject, WKURLSchemeHandler, WKScriptMessageH
 final class AdvancedEditor: WKWebView, WKNavigationDelegate {
     private static let page = URL(string: "genie-editor://assets/")!
     private var initialLoad: CheckedContinuation<Void, Error>?
+    private var mounted = false
+    private var pendingSettings: [String: Any]?
     private var sequence = 0
     private let buffer: NSMutableString
     var text: String { buffer as String }
@@ -78,6 +80,7 @@ final class AdvancedEditor: WKWebView, WKNavigationDelegate {
         config.setURLSchemeHandler(assets, forURLScheme: "genie-editor")
         config.userContentController.add(assets, name: "editor")
         super.init(frame: .zero, configuration: config)
+        setValue(false, forKey: "drawsBackground")
         assets.view = self
         navigationDelegate = self
     }
@@ -88,14 +91,23 @@ final class AdvancedEditor: WKWebView, WKNavigationDelegate {
             initialLoad = waiter
             load(URLRequest(url: Self.page))
         }
-        let mounted = try await callAsyncJavaScript("return mountEditor(text, name, options, start, end)", arguments: [
-            "text": text, "name": name, "options": Self.options(settings),
+        let initial = pendingSettings ?? settings
+        pendingSettings = nil
+        let ready = try await callAsyncJavaScript("return mountEditor(text, name, options, start, end)", arguments: [
+            "text": text, "name": name, "options": Self.options(initial),
             "start": selection.location, "end": NSMaxRange(selection)
         ], in: nil, contentWorld: .page)
-        guard mounted as? Bool == true else { throw FileProblem("Use the basic editor to preserve this file’s line endings.") }
+        guard ready as? Bool == true else { throw FileProblem("Use the basic editor to preserve this file’s line endings.") }
+        mounted = true
+        if let latest = pendingSettings {
+            pendingSettings = nil
+            configure(latest)
+        }
     }
 
     func dispose() {
+        mounted = false
+        pendingSettings = nil
         initialLoad?.resume(throwing: CancellationError())
         initialLoad = nil
         navigationDelegate = nil
@@ -159,15 +171,27 @@ final class AdvancedEditor: WKWebView, WKNavigationDelegate {
          "wordWrap": settings["editor:wordwrap"] as? Bool == true ? "on" : "off"]
     }
     func configure(_ settings: [String: Any]) {
+        guard mounted else {
+            pendingSettings = settings
+            return
+        }
         callAsyncJavaScript("editor.updateOptions(options)", arguments: ["options": Self.options(settings)],
                             in: nil, in: .page, completionHandler: nil)
     }
+    func setReadOnly(_ frozen: Bool) {
+        guard mounted else { return }
+        callAsyncJavaScript("editor.updateOptions({ readOnly: frozen })", arguments: ["frozen": frozen],
+                            in: nil, in: .page, completionHandler: nil)
+    }
+
     func focusEditor() {
         window?.makeFirstResponder(self)
+        guard mounted else { return }
         evaluateJavaScript("editor.focus()", completionHandler: nil)
     }
     func action(_ name: String) {
         focusEditor()
+        guard mounted else { return }
         callAsyncJavaScript("editor.trigger('menu', name, null)", arguments: ["name": name], in: nil, in: .page, completionHandler: nil)
     }
     override func performTextFinderAction(_ sender: Any?) {
