@@ -63,4 +63,4 @@ jobs:
                   path: site
 
             - id: deployment
-              uses: actions/deploy-pages@368f45b2cfb9172054b4087a40e8e0b5a5461e7c # v5.0.1
+              uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
