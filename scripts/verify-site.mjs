@@ -116,7 +116,15 @@ try {
       await page.locator(`[role=tab][data-view="${view}"]`).click();
       const panel = page.getByRole("tabpanel");
       assert.equal(await panel.getAttribute("id"), "panel-" + view);
-      await panel.locator("img").evaluate((img) => img.decode());
+      const screenshot = panel.locator("img");
+      await screenshot.scrollIntoViewIfNeeded();
+      await screenshot.evaluate(async (img) => {
+        try {
+          await img.decode();
+        } catch (error) {
+          throw new Error(`Could not decode ${img.currentSrc || img.src}: ${error.message}`);
+        }
+      });
       assert.equal(
         await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
         false,
