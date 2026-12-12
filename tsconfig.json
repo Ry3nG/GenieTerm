@@ -1,13 +1,31 @@
 {
+    "include": ["frontend/**/*", "emain/**/*"],
+    "exclude": ["node_modules"],
     "compilerOptions": {
-        "target": "ES2022",
-        "module": "ESNext",
-        "moduleResolution": "bundler",
-        "jsx": "react-jsx",
-        "noEmit": true,
+        "target": "es6",
+        "module": "es2020",
+        "jsx": "preserve",
+        "esModuleInterop": true,
         "skipLibCheck": true,
+        "forceConsistentCasingInFileNames": true,
+        "moduleResolution": "bundler",
+        "allowSyntheticDefaultImports": true,
         "resolveJsonModule": true,
-        "esModuleInterop": true
-    },
-    "include": ["native/**/*.ts", "native/**/*.tsx", "scripts/**/*.mjs"]
+        "isolatedModules": true,
+        "experimentalDecorators": true,
+        "baseUrl": "./",
+        "paths": {
+            "@/app/*": ["frontend/app/*"],
+            "@/util/*": ["frontend/util/*"],
+            "@/layout/*": ["frontend/layout/*"],
+            "@/store/*": ["frontend/app/store/*"],
+            "@/view/*": ["frontend/app/view/*"],
+            "@/element/*": ["frontend/app/element/*"],
+            "@/preview/*": ["frontend/preview/*"]
+        },
+        "lib": ["dom", "dom.iterable", "es6"],
+        "allowJs": true,
+        "strict": false,
+        "noEmit": true
+    }
 }

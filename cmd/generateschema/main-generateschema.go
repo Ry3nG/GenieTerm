@@ -1,5 +1,4 @@
 // Copyright 2025, Command Line Inc.
-// Copyright 2026, GenieTerm.
 // SPDX-License-Identifier: Apache-2.0
 
 package main
@@ -120,23 +119,22 @@ func allowNullValues(schema *jsonschema.Schema) {
 	}
 }
 
-func settingsSchema() *jsonschema.Schema {
-	// settings.json is a partial override. The JSON transport still needs to emit explicit false values.
-	r := &jsonschema.Reflector{RequiredFromJSONSchemaTags: true}
-	return r.Reflect(&wconfig.SettingsType{})
-}
+func generateSchema(template any, dir string, allowNull bool) error {
+	settingsSchema := jsonschema.Reflect(template)
+	if allowNull {
+		allowNullValues(settingsSchema)
+	}
 
-func writeSchema(schema *jsonschema.Schema, path string) error {
-	data, err := json.MarshalIndent(schema, "", "  ")
+	jsonSettingsSchema, err := json.MarshalIndent(settingsSchema, "", "  ")
 	if err != nil {
-		return fmt.Errorf("failed to encode schema: %w", err)
+		return fmt.Errorf("failed to parse local schema: %w", err)
 	}
-	written, err := utilfn.WriteFileIfDifferent(path, data)
-	if err != nil {
-		return fmt.Errorf("failed to write %s: %w", path, err)
-	}
+	written, err := utilfn.WriteFileIfDifferent(dir, jsonSettingsSchema)
 	if !written {
-		fmt.Fprintf(os.Stderr, "no changes to %s\n", path)
+		fmt.Fprintf(os.Stderr, "no changes to %s\n", dir)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to write local schema: %w", err)
 	}
 	return nil
 }
@@ -168,17 +166,28 @@ func generateWidgetsSchema(dir string) error {
 	widgetsSchema := r.Reflect(&widgetsTemplate)
 	allowNullValues(widgetsSchema)
 
-	return writeSchema(widgetsSchema, dir)
+	jsonWidgetsSchema, err := json.MarshalIndent(widgetsSchema, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to parse widgets schema: %w", err)
+	}
+	written, err := utilfn.WriteFileIfDifferent(dir, jsonWidgetsSchema)
+	if !written {
+		fmt.Fprintf(os.Stderr, "no changes to %s\n", dir)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to write widgets schema: %w", err)
+	}
+	return nil
 }
 
 func main() {
-	err := writeSchema(settingsSchema(), WaveSchemaSettingsFileName)
+	err := generateSchema(&wconfig.SettingsType{}, WaveSchemaSettingsFileName, false)
 	if err != nil {
 		log.Fatalf("settings schema error: %v", err)
 	}
 
 	connectionTemplate := make(map[string]wconfig.ConnKeywords)
-	err = writeSchema(jsonschema.Reflect(&connectionTemplate), WaveSchemaConnectionsFileName)
+	err = generateSchema(&connectionTemplate, WaveSchemaConnectionsFileName, false)
 	if err != nil {
 		log.Fatalf("connections schema error: %v", err)
 	}
@@ -189,9 +198,7 @@ func main() {
 	}
 
 	backgroundsTemplate := make(map[string]wconfig.BackgroundConfigType)
-	backgrounds := jsonschema.Reflect(&backgroundsTemplate)
-	allowNullValues(backgrounds)
-	err = writeSchema(backgrounds, WaveSchemaBackgroundsFileName)
+	err = generateSchema(&backgroundsTemplate, WaveSchemaBackgroundsFileName, true)
 	if err != nil {
 		log.Fatalf("backgrounds schema error: %v", err)
 	}

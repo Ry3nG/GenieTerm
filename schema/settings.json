@@ -51,8 +51,7 @@
           "type": "string",
           "enum": [
             "dark",
-            "light",
-            "system"
+            "light"
           ]
         },
         "app:icon": {
@@ -83,12 +82,6 @@
         },
         "term:fontfamily": {
           "type": "string"
-        },
-        "term:lineheight": {
-          "type": "number"
-        },
-        "term:ligatures": {
-          "type": "boolean"
         },
         "term:presentation": {
           "type": "string",

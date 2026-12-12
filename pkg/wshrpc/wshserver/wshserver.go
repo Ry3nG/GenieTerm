@@ -526,11 +526,7 @@ func (ws *WshServer) EventReadHistoryCommand(ctx context.Context, data wshrpc.Co
 }
 
 func (ws *WshServer) SetConfigCommand(ctx context.Context, data wshrpc.MetaSettingsType) error {
-	if err := wconfig.SetBaseConfigValue(data.MetaMapType); err != nil {
-		return err
-	}
-	wconfig.GetWatcher().Reload()
-	return nil
+	return wconfig.SetBaseConfigValue(data.MetaMapType)
 }
 
 func (ws *WshServer) SetConnectionsConfigCommand(ctx context.Context, data wshrpc.ConnConfigRequest) error {
