@@ -67,6 +67,7 @@ import {
     type ShellIntegrationStatus,
 } from "./osc-handlers";
 import { LocalUrlScanner, type LocalUrl } from "./term-forward";
+import { trackMacComposition } from "./term-ime";
 import { makeTermLinkHandlers } from "./term-links";
 import { quoteForTerminalPaste } from "./terminal-drop";
 import { TerminalStreamBoundaryTracker } from "./terminal-stream-boundary";
@@ -404,6 +405,9 @@ export class TermWrap {
         });
         this.syncCmdDecorations_debounced = debounce(50, this.syncCmdDecorations.bind(this));
         this.terminal.open(this.connectElem);
+        if (PLATFORM === PlatformMacOS) {
+            this.toDispose.push(trackMacComposition(this.terminal));
+        }
         // Track alt-screen (TUIs like vim/htop) so the block view can pass through to a
         // full terminal instead of trying to blockify a full-screen app.
         this.terminal.buffer.onBufferChange(() => {
